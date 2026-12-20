@@ -75,6 +75,20 @@ def test_release_posts_the_lease_and_409_is_lease_lost():
         b.release(a_lease(received_at=1000.0))
 
 
+def test_a_refused_blocked_by_predecessor_is_logged_and_does_not_raise(caplog):
+    body = {"code": "blocked_needs_clearance", "detail": "x"}
+    b = broker({"/fail": httpx.Response(422, json=body)}, FakeClock())
+    with caplog.at_level("ERROR"):
+        b.fail(a_lease(received_at=1000.0), "blocked_by_predecessor", "agent-1", False)
+    assert "blocked_needs_clearance" in caplog.text
+
+
+def test_any_other_422_from_fail_still_raises():
+    b = broker({"/fail": httpx.Response(422)}, FakeClock())
+    with pytest.raises(httpx.HTTPStatusError):
+        b.fail(a_lease(received_at=1000.0), "model_error", "x", True)
+
+
 def test_release_against_a_broker_without_the_route_is_not_an_error():
     b = broker({"/release": httpx.Response(404)}, FakeClock())
     b.release(a_lease(received_at=1000.0))  # the lease will expire instead

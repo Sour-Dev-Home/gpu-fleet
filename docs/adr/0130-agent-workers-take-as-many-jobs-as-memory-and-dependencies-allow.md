@@ -76,17 +76,22 @@ not order them, and it does not wait for a merge.
 ## Implementation notes (2026-12-20)
 - **An exception to Q161.** A worker token cleared for `derived` or `footage`, holding the lease of a job that has an
   `after` list, may end that job at once, not retryable, by reporting the fail reason `blocked_by_predecessor`
-  (Q161 otherwise lets only a footage token's `bad_input` end a job). A token cleared for `open` only is refused (422);
-  so is a job without `after` (422); a stale lease gets the usual 409. The reason is narrow because the dependent job
+  (Q161 otherwise lets only a footage token's `bad_input` end a job). The clearance check comes first: a token cleared
+  for `open` only gets 422 whatever the lease, even a stale one. Past it, a job without `after` gets 422, and a stale
+  lease gets the usual 409. The worker logs a 422 as an ERROR and lets the lease run out; it does not stop. The reason is narrow because the dependent job
   is dead for good once a predecessor will never merge, and retrying would only loop. An admin `requeue` undoes it.
 - **Giving a lease back.** `POST /release` returns a lease to the queue without counting the attempt. The job is not
   offered again for 60 s (`not_before`), so a job waiting for a merge does not hold the head of the queue.
 - **Unmeasured means one at a time.** If any profile has no `peak_step`, names a step the costs lack, or the costs
   file is missing, the worker runs one agent job at a time and warns once: the prediction would otherwise be the
   agent's 250 MB alone and admit the whole ceiling. `--max-agent-jobs` is at most 8.
+- **A duplicate lease is given back, never run twice.** When the pool leases a job it already runs (the first lease
+  was lost, say after the laptop slept), it releases the new lease. The older thread's next heartbeat gets
+  `LeaseLost` and its work is discarded, by design.
 - **Predecessors are looked up by branch.** Each predecessor's PRs are searched by their branch name
   (`agent/<id>`, `agent/<id>-N`), so an old predecessor is found however many PRs came after. "No PR" blocks only
-  when the search itself worked; a `gh` error gives the lease back.
+  when the search and an exact `--head` query (the search index can lag a new PR) both worked and found nothing; a
+  `gh` error on either gives the lease back.
 
 ## Alternatives considered
 - **Ask the laptop before each submit:** it puts capacity knowledge in every session. A pull queue already gives

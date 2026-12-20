@@ -172,6 +172,15 @@ class HttpBroker:
             # old behaviour, so the job is still retried and counted (backward compatible).
             log.warning("broker has no /fail route; the lease will expire instead")
             return
+        if r.status_code == 422 and reason == "blocked_by_predecessor":
+            # ADR 0130: refused (a token without derived or footage clearance, or a job without `after`). Not the
+            # job's fault and not a reason to stop the pool: say so, and let the lease run out (attempts bound it).
+            log.error(
+                "the broker refused blocked_by_predecessor (%s); the lease will expire instead",
+                _error_code(r) or "422",
+                extra={"job_id": lease.job.job_id},
+            )
+            return
         r.raise_for_status()
 
     def release(self, lease: Lease) -> None:

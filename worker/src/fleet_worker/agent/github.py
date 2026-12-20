@@ -30,11 +30,24 @@ def gh_agent_prs(repo: Path, job_id: str) -> list[dict] | None:
     [{"number", "state", "head"}]; [] when the query worked and found none; None when gh cannot say (ADR 0130: a gh
     error is never "not merged"). One search by branch name, so a job's age does not matter: GitHub's `head:` qualifier
     matches the branch name as a prefix, and the caller keeps only the exact agent/<id>(-N) names."""
-    doc = _gh_json(
+    found = _pr_rows(_gh_json(
         ["pr", "list", "--state", "all", "--limit", "50", "--search", f"head:agent/{job_id}",
-         "--json", "number,state,headRefName"],
-        repo,
-    )  # fmt: skip
+         "--json", "number,state,headRefName"], repo))  # fmt: skip
+    if found is None:
+        return None  # a failure on either query releases
+    if found:
+        return found
+    # The search index can lag seconds behind a new PR, and an empty answer blocks a job for good, so an empty (or
+    # failed) search is confirmed by the exact-branch query, which does not use the index. The -N rerun branches are
+    # covered by the search alone. Both must have worked and found nothing for "no PR".
+    exact = _pr_rows(_gh_json(
+        ["pr", "list", "--state", "all", "--head", f"agent/{job_id}",
+         "--json", "number,state,headRefName"], repo))  # fmt: skip
+    return exact  # None (failed), [] (both empty: no PR) or the PR the index had not caught up with
+
+
+def _pr_rows(doc: object) -> list[dict] | None:
+    """gh's JSON list as [{"number", "state", "head"}]; None if gh failed or answered something else."""
     if not isinstance(doc, list):
         return None
     return [

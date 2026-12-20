@@ -144,6 +144,52 @@ def test_the_gh_query_finding_nothing_is_an_empty_list(monkeypatch):
     assert github.gh_agent_prs("repo", PRE) == []
 
 
+def _fake_gh(monkeypatch, search, exact):
+    """search and exact: what the two queries answer (None: gh failed). Returns the argument lists asked."""
+    from fleet_worker.agent import github
+
+    asked = []
+
+    def fake(args, cwd):
+        asked.append(args)
+        return search if "--search" in args else exact
+
+    monkeypatch.setattr(github, "_gh_json", fake)
+    return github, asked
+
+
+ROW = [{"number": 9, "state": "OPEN", "headRefName": f"agent/{PRE}"}]
+
+
+def test_an_empty_search_is_confirmed_by_the_exact_branch_query(monkeypatch):
+    """The search index lags a new PR by seconds: empty there must not mean "no PR" (it would block for good)."""
+    github, asked = _fake_gh(monkeypatch, [], ROW)
+    assert github.gh_agent_prs("repo", PRE) == [
+        {"number": 9, "state": "OPEN", "head": f"agent/{PRE}"}
+    ]
+    exact = asked[1]
+    assert exact[exact.index("--head") + 1] == f"agent/{PRE}" and "--search" not in exact
+    # and through the resolver: the job waits for the merge, it is not blocked
+    with pytest.raises(ReleaseLease):
+        after.resolve_base(None, (PRE,), prs=github.gh_agent_prs, fetch_main=lambda r: NEW)
+
+
+def test_both_queries_empty_is_no_pr(monkeypatch):
+    github, asked = _fake_gh(monkeypatch, [], [])
+    assert github.gh_agent_prs("repo", PRE) == [] and len(asked) == 2
+
+
+def test_a_found_search_needs_no_confirmation(monkeypatch):
+    github, asked = _fake_gh(monkeypatch, ROW, None)
+    assert len(github.gh_agent_prs("repo", PRE)) == 1 and len(asked) == 1
+
+
+@pytest.mark.parametrize(("search", "exact"), [(None, ROW), (None, []), ([], None), ([], "text")])
+def test_a_failure_on_either_query_releases(monkeypatch, search, exact):
+    github, _ = _fake_gh(monkeypatch, search, exact)
+    assert github.gh_agent_prs("repo", PRE) is None  # never [] (which would block)
+
+
 def test_a_failed_fetch_releases():
     with pytest.raises(ReleaseLease):
         resolve([pr(PRE, "MERGED")], fetched=None)
