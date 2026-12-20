@@ -104,6 +104,16 @@ def test_a_decision_is_ignored_when_the_job_list_shows_a_pr_the_branch_lookup_mi
     assert git("branch", "--list", cwd=remote) == ""
 
 
+def test_a_pr_on_another_attempts_branch_does_not_stop_this_attempts_push(env, monkeypatch):
+    rows = [{"number": 8, "state": "CLOSED", "head": "agent/agent-q-1"}]
+    runner, base, remote = decision_runner(
+        env, monkeypatch, lambda wt: None, prs=lambda repo, job_id: rows
+    )
+    hb = run(runner, brief_bytes(base), job_id="agent-q")
+    assert (hb["outcome"], hb["pushed"]) == ("needs_decision", True)
+    assert "agent/agent-q" in git("branch", "--list", cwd=remote)
+
+
 def test_a_decision_hands_back_no_pr_when_the_lookup_finds_none(env, monkeypatch):
     seen = []
     runner, base, _ = decision_runner(env, monkeypatch, lambda wt: seen.append(wt))

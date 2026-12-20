@@ -47,6 +47,11 @@ limit and fails. That matters most for research briefs, where the right next ste
 
 ## Consequences
 - A research job can ask instead of guessing, at the cost of a round trip through the maintainer.
+- The "already has a PR" check fails closed (2026-12-20). `gh pr view` answers nothing both for "no PR" and for a gh
+  error, so an empty answer is confirmed by the job's PR list, which tells them apart. When gh cannot say, the
+  question still goes out and nothing is pushed, because a work-in-progress commit on a branch whose PR has
+  auto-merge on could merge half-done work. Known gap: a brand-new PR on a rerun branch (`agent/<id>-N`) can be
+  missed while GitHub's search index lags, since the exact-branch fallback covers only `agent/<id>`.
 - Briefs and the preamble change, so the prompt version moves to `agent-v2`; the worker accepts both versions while
   old jobs drain.
 - A `needs_decision` branch has no PR, so the worktree cleanup rule (0117: worktrees whose PR merged or closed, or

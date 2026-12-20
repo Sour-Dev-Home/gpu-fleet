@@ -792,12 +792,14 @@ def make_agent(
                     )
                     may_push = False
             if decision is not None:
-                pushed = worktree.save_and_push(path, branch) if may_push else False
-                if not pushed and may_push:
-                    log.warning(
-                        "agent work could not be pushed for a decision",
-                        extra={"job_id": job.job_id},
-                    )
+                pushed = False
+                if may_push:
+                    pushed = worktree.save_and_push(path, branch)
+                    if not pushed:
+                        log.warning(
+                            "agent work could not be pushed for a decision",
+                            extra={"job_id": job.job_id},
+                        )
                 return finish("needs_decision", None, decision=decision, pushed=pushed)
             try:
                 keepalive()
