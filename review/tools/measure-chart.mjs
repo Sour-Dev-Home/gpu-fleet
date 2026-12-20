@@ -12,7 +12,9 @@ import { pathToFileURL } from "node:url";
 const FIXED = new Set(["timestamp", "tree_ws_mb", "available_mb", "total_mb", "process_count", "cpu_busy_pct"]);
 const GB = mb => mb / 1024;
 const fmtGb = mb => mb < 1024 ? `${Math.round(mb)} MB` : `${GB(mb).toFixed(1)} GB`;
-const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+// A cost or drop: GB (1024 MB) for reading, and the exact MB that the ADRs and the learning log quote.
+const fmtCost = mb => mb < 1024 ? fmtGb(mb) : `${fmtGb(mb)} (${Math.round(mb).toLocaleString("en-US")} MB)`;
+const esc =s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 export function fmtDuration(s) {
   s = Math.round(s);
@@ -148,7 +150,7 @@ export function buildChartHtml(run, { theme = "light", reserveGb = 4, width = 14
     const li = avail.reduce((b, v, i) => (v < avail[b] ? i : b), 0), lx0 = x(run.t[li]), ly0 = y(avail[li]);
     const lflip = lx0 > m.l + pw - 400;
     g += `<circle cx="${lx0}" cy="${ly0}" r="6" fill="${c.tree}" stroke="${c.bg}" stroke-width="2"/>` +
-      `<text class="halo" data-peak="step" x="${lx0 + (lflip ? -12 : 12)}" y="${ly0 + 30}" text-anchor="${lflip ? "end" : "start"}" style="font-weight:600;fill:${c.tree}">this step: cost ${fmtGb(run.drop)} (drop in free memory)</text>`;
+      `<text class="halo" data-peak="step" x="${lx0 + (lflip ? -12 : 12)}" y="${ly0 + 30}" text-anchor="${lflip ? "end" : "start"}" style="font-weight:600;fill:${c.tree}">this step: cost ${fmtCost(run.drop)}, the drop in free memory</text>`;
   } else {
     g += `<polyline data-series="tree" fill="none" stroke="${c.tree}" stroke-width="3.5" points="${run.t.map((t, i) => `${x(t)},${y(tree[i])}`).join(" ")}"/>`;
     const ti = tree.reduce((b, v, i) => (v > tree[b] ? i : b), 0), tx = x(run.t[ti]), ty = y(tree[ti]);
@@ -172,7 +174,7 @@ export function buildChartHtml(run, { theme = "light", reserveGb = 4, width = 14
   }
   const head = `<text class="title" x="${m.l}" y="46">${esc(run.label)}</text>` +
     `<text class="sub mute" x="${m.l}" y="76">${fmtDuration(run.duration)}, ` +
-    (run.untracked ? `cost ${fmtGb(run.drop)} (the drop in free memory), ` : `peak ${fmtGb(run.peakTree)} for the step and everything it started, `) +
+    (run.untracked ? `cost ${fmtCost(run.drop)}, the drop in free memory; ` : `peak ${fmtGb(run.peakTree)} for the step and everything it started, `) +
     `the PC never below ${fmtGb(Math.min(...avail))} free</text>` +
     (run.untracked ? `<text class="mute" x="${m.l}" y="132" style="font-size:14px">${esc(UNTRACKED_NOTE)}</text>` : "");
   return page(theme, width, height, head + g, `${run.label}: memory`);
@@ -197,7 +199,7 @@ export function buildCompareHtml(runs, { theme = "light", width = 1440 } = {}) {
     const yy = m.t + i * (bh + gap), w = (r.drop / max) * pw;
     g += `<text x="${m.l - 14}" y="${yy + bh / 2 + 5}" text-anchor="end">${esc(r.label)}</text>` +
       `<rect data-run="${esc(r.label)}" x="${m.l}" y="${yy}" width="${Math.max(w, 2)}" height="${bh}" fill="${c.ramp[theme === "light" ? 1 : 4]}"/>` +
-      `<text x="${m.l + w + 12}" y="${yy + bh / 2 + 5}"><tspan style="font-weight:600">${fmtGb(r.drop)}</tspan> <tspan class="mute">in ${fmtDuration(r.duration)}</tspan></text>` +
+      `<text x="${m.l + w + 12}" y="${yy + bh / 2 + 5}"><tspan style="font-weight:600">${fmtCost(r.drop)}</tspan> <tspan class="mute">in ${fmtDuration(r.duration)}</tspan></text>` +
       `<text class="mute" style="font-size:13px" x="${m.l + w + 12}" y="${yy + bh / 2 + 24}">own processes: ${r.untracked ? "not tracked (Git Bash)" : fmtGb(r.peakTree)}</text>`;
   });
   const head = `<text class="title" x="40" y="46">What each step costs the PC in memory</text>` +

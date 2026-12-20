@@ -105,7 +105,7 @@ def test_compare_bar_is_the_drop_in_free_memory_and_the_tree_peak_is_secondary(t
     html = (out / "compare-light.html").read_text(encoding="utf-8")
     bar = float(re.search(r'data-run="check"[^>]*width="([\d.]+)"', html).group(1))
     assert bar > 0
-    assert "10.7 GB" in html and "own processes: 5.9 GB" in html
+    assert "10.7 GB (11,000 MB)" in html and "own processes: 5.9 GB" in html
     assert "What each step costs the PC in memory" in html
     assert "drop in free physical memory" in html
 
@@ -139,7 +139,12 @@ def html_of(tmp_path, name, text, args=(), page=None):
 
 def test_a_step_whose_own_processes_cannot_be_tracked_is_costed_by_the_free_memory_drop(tmp_path):
     html = html_of(tmp_path, "mod-check-20261219-100000.csv", UNTRACKED)
-    assert "this step: cost 4.0 GB" in html  # 20000 - 15900 = 4100 MB
+    assert (
+        "this step: cost 4.0 GB (4,100 MB)" in html
+    )  # 20000 - 15900 = 4100 MB, GiB and the MB the ADRs quote
+    assert (
+        ", cost 4.0 GB (4,100 MB), the drop in free memory; the PC never below" in html
+    )  # title line
     assert NOTE in html
     assert "peak 4 MB" not in html and "this step: peak" not in html
     assert 'data-series="tree"' not in html  # the flat line near zero would mislead
