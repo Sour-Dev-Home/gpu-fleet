@@ -7,6 +7,7 @@
 **Amended by** [0124](0124-agent-profiles-clean-up-after-each-job.md) (2026-12-20): a profile's `after_job` commands run after each job.
 **Amended by** [0127](0127-tailnet-jobs-must-name-a-profile.md) (2026-12-20): a tailnet job's `requires` must include a `profile:` item.
 **Amended by** [0128](0128-a-local-relay-submits-agent-jobs.md) (2026-12-20): sessions submit through a local relay the maintainer starts.
+**Amended by** [0129](0129-an-agent-job-can-stop-for-a-decision-and-reports-progress.md) (proposed 2026-12-20): a job can stop for a decision; progress reports reach the desktop.
 **Design:** [2026-12-19-agent-jobs-design.md](../superpowers/specs/2026-12-19-agent-jobs-design.md)
 
 ## Context

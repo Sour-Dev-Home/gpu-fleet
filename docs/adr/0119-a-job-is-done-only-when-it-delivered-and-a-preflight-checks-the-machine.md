@@ -5,6 +5,7 @@
 **Amends:** [0117](0117-claude-agent-briefs-run-as-fleet-jobs.md) (the hand-back's `outcome` rule, and a new profile field)
 
 **Amended by** [0123](0123-preflight-also-runs-at-worker-start.md) (2026-12-20): the preflight also runs once at worker start and on a profile reload.
+**Amended by** [0129](0129-an-agent-job-can-stop-for-a-decision-and-reports-progress.md) (proposed 2026-12-20): a third ending, `needs_decision`, with no PR.
 
 ## Context
 The first real agent job (2026-12-19) ran 22 minutes on the laptop and delivered nothing: the .NET SDK the Metaphor
