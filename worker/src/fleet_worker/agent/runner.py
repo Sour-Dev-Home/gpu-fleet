@@ -348,6 +348,8 @@ def make_agent(
                 "bad_input",
                 "the profile file changed: this profile was removed or renamed since the worker started",
                 retryable=True,
+                # without a pause this worker re-leases it at once and the broker's 3 attempts go in seconds
+                pause_seconds=SETUP_FAULT_PAUSE_SECONDS,
             )
         if profile is None:
             raise JobFailed("bad_input", "brief names a profile this worker lacks", retryable=False)

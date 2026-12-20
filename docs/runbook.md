@@ -1306,7 +1306,8 @@ changed. A job already running keeps the version it started with.
   but can't be used: <error>`: fix the file.
 - Adding, removing or renaming a profile, or changing its worktrees, needs a restart: the broker routes by the holds
   advertised at start, so a new profile gets no jobs, and a removed one is still leased and its jobs fail retryable
-  ("the profile file changed"). The reload logs a warning when the names or a worktrees path differ from the start.
+  ("the profile file changed") and the worker pauses 10 minutes; after the broker's 3 attempts the job is
+  dead and needs requeueing. The reload logs a warning when the names or a worktrees path differ from the start.
   The same goes for a build's holds and the worker token. A bad file at start still stops the worker.
 
 ### When it goes wrong

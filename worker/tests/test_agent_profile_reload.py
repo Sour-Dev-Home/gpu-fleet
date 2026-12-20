@@ -266,6 +266,8 @@ def test_a_profile_removed_after_start_fails_retryable(env):  # noqa: F811
         runner(Job("agent-0123", sha(raw), "claude-sonnet", "agent-v1"), lambda: None,
                fetch_input=lambda dest: dest.write_bytes(raw))  # fmt: skip
     assert ei.value.retryable is True
+    # the same worker would re-lease it at once and use up its 3 attempts in seconds: pause, so a fix or restart can land
+    assert ei.value.pause_seconds >= 60
 
 
 def test_a_profile_never_advertised_is_still_permanent(env):  # noqa: F811
