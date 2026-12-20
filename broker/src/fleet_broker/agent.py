@@ -3,6 +3,7 @@
     fleet-agent submit BRIEF --profile P --base COMMIT [--model claude-sonnet] [--requires NAME ...] [--serial-group G]
     fleet-agent wait JOB_ID [--interval SECONDS] [--timeout MINUTES]   (exit 4: the agent's outcome is failed)
     fleet-agent follow-up JOB_ID MESSAGE
+    fleet-agent list [--limit N] [--offline] [--json]   (the outbox's jobs, newest first; never prints text)
 
 The brief and the hand-back are `derived` text: they stay in this machine's outbox and inbox (FLEET_AGENT_OUTBOX,
 FLEET_AGENT_INBOX; default under LOCALAPPDATA, never in a repo) and the worker copies them over the tailnet by SSH.
@@ -185,6 +186,163 @@ def follow_up(a: argparse.Namespace, env: dict[str, str]) -> int:
     return 0
 
 
+_SHA12 = re.compile(r"[0-9a-f]{12}")
+_STATES = ("queued", "leased", "done", "dead", "cancelled", "unknown")
+_OUTCOMES = ("done", "failed")
+# The hand-back's pr.url is `gh pr view`'s url: https://github.com/<owner>/<repo>/pull/<n>. Only owner/repo#n is
+# printed, so a query, a fragment or another host never reaches the screen.
+_PR_URL = re.compile(
+    r"https://github\.com/([A-Za-z0-9._-]{1,100})/([A-Za-z0-9._-]{1,100})/pull/([0-9]{1,9})"
+)
+_WORKER = re.compile(r"[A-Za-z0-9._:/+@-]{1,64}")
+_COLUMNS = (
+    "submitted",
+    "job_id",
+    "profile",
+    "base",
+    "state",
+    "outcome",
+    "reason",
+    "check",
+    "pr",
+    "worker",
+)
+
+
+def _pick(value: object, pattern: re.Pattern[str]) -> str | None:
+    """The value only if it is a short code of the shape `pattern`; a hand-back or brief is derived text, so
+    anything else (free text) becomes None and is never printed."""
+    return value if isinstance(value, str) and pattern.fullmatch(value) else None
+
+
+def _read_small(path: Path) -> bytes:
+    """The file's bytes; OSError if it cannot be read or is over MAX_BRIEF_BYTES (checked before reading)."""
+    if path.stat().st_size > MAX_BRIEF_BYTES:
+        raise OSError("over the size limit")
+    return path.read_bytes()
+
+
+def _list_row(env: dict[str, str], path: Path, state: dict | None) -> dict:
+    sha = path.stem
+    job_id = job_id_for(sha)
+    brief_ok = True
+    try:
+        brief = json.loads(_read_small(path))
+    except (OSError, ValueError, RecursionError):  # a bad file is one unreadable row, never a crash
+        brief, brief_ok = {}, False
+    if not isinstance(brief, dict):
+        brief, brief_ok = {}, False
+    try:
+        submitted = time.strftime("%Y-%m-%d %H:%M", time.localtime(path.stat().st_mtime))
+    except OSError:
+        submitted = None
+    base = brief.get("base_commit")
+    base = base[:12] if isinstance(base, str) else None
+    row: dict = {
+        "submitted": submitted,
+        "job_id": job_id,
+        "brief": "ok" if brief_ok else "unreadable",
+        "profile": _pick(brief.get("profile"), _PROFILE),
+        "base": _pick(base, _SHA12),
+        "state": None if state is None else (state.get("state") if state.get("state") in _STATES else "?"),
+        "handback": None, "outcome": None, "reason": None, "check_passed": None, "pr": None, "worker": None,
+    }  # fmt: skip
+    inbox_file = folder(env, "FLEET_AGENT_INBOX", "inbox") / f"{job_id}.json"
+    try:
+        raw = _read_small(inbox_file)
+    except FileNotFoundError:
+        return row
+    except OSError:
+        row["handback"] = "unreadable"
+        return row
+    expected = state.get("result_sha256") if state else None
+    if expected is not None and hashlib.sha256(raw).hexdigest() != expected:
+        row["handback"] = "mismatch"
+        return row
+    try:
+        doc = json.loads(raw)
+    except (ValueError, RecursionError):
+        doc = None
+    if not isinstance(doc, dict):
+        row["handback"] = "unreadable"
+        return row
+    row["handback"] = "ok" if expected is not None else "unverified"
+    row["outcome"] = doc.get("outcome") if doc.get("outcome") in _OUTCOMES else None
+    row["reason"] = _pick(doc.get("reason"), _CODE)
+    check = doc.get("check")
+    passed = check.get("passed") if isinstance(check, dict) else None
+    row["check_passed"] = passed if isinstance(passed, bool) else None
+    pr = doc.get("pr")
+    if isinstance(pr, dict):
+        number = pr.get("number")
+        url = pr.get("url")
+        m = _PR_URL.fullmatch(url) if isinstance(url, str) else None
+        if m:
+            row["pr"] = f"{m[1]}/{m[2]}#{m[3]}"
+        elif isinstance(number, int) and not isinstance(number, bool) and 0 <= number < 10**9:
+            row["pr"] = f"#{number}"
+    row["worker"] = _pick(doc.get("worker"), _WORKER)
+    return row
+
+
+def _cell(row: dict, col: str) -> str:
+    if col == "check":
+        return {True: "yes", False: "no", None: "-"}[row["check_passed"]]
+    if col == "profile" and row["brief"] == "unreadable":
+        return "brief unreadable"
+    if col == "outcome" and row["handback"] in ("mismatch", "unreadable"):
+        return f"hand-back {row['handback']}"
+    value = row.get(col)
+    if value is None:
+        return "-"
+    return str(value)
+
+
+def list_jobs(a: argparse.Namespace, env: dict[str, str]) -> int:
+    """The jobs in the outbox, newest first, one line each: ids, enums, booleans, numbers, times and the PR
+    reference only. The brief's text and the hand-back's summary, report and check output are derived text and
+    are never printed. The broker is asked once for every state; if it fails, the state is `?`."""
+    if a.limit < 1:
+        raise ValueError("--limit is at least 1")
+    outbox = folder(env, "FLEET_AGENT_OUTBOX", "outbox")
+    files = (
+        [p for p in outbox.glob("*.json") if re.fullmatch(r"[0-9a-f]{64}", p.stem)]
+        if outbox.is_dir()
+        else []
+    )
+    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    files = files[: a.limit]
+    if not files:
+        print("no agent jobs in the outbox" if not a.json else "[]", flush=True)
+        return 0
+    states: dict[str, dict] = {}
+    if not a.offline:
+        ids = [job_id_for(p.stem) for p in files]
+        try:
+            base_url, token, allow_http = transfer.broker_from_env(env)
+            answers = transfer.job_states(base_url, token, ids, sign=False, allow_http=allow_http)
+            states = {s["job_id"]: s for s in answers}
+        except (UploadFailed, transfer.TransferError, ValueError, OSError, KeyError) as e:
+            # Only the type name: an error's text may carry a broker answer or a path, never printed here.
+            print(
+                f"fleet-agent: the broker's states are not available ({type(e).__name__}); showing ?",
+                file=sys.stderr,
+            )
+            states = {i: {"state": "?"} for i in ids}
+    rows = [
+        _list_row(env, p, None if a.offline else states.get(job_id_for(p.stem), {"state": "?"}))
+        for p in files
+    ]
+    if a.json:
+        print(json.dumps(rows, indent=2), flush=True)
+        return 0
+    table = [list(_COLUMNS)] + [[_cell(r, c) for c in _COLUMNS] for r in rows]
+    widths = [max(len(line[i]) for line in table) for i in range(len(_COLUMNS))]
+    for line in table:
+        print("  ".join(cell.ljust(w) for cell, w in zip(line, widths)).rstrip(), flush=True)
+    return 0
+
+
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="fleet-agent", description="Run a Claude Code brief on a fleet worker."
@@ -215,6 +373,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     f.add_argument("job_id")
     f.add_argument("message")
+    ls = sub.add_parser(
+        "list", help="the jobs in the outbox, newest first (ids and outcomes, never text)"
+    )
+    ls.add_argument("--limit", type=int, default=20, help="how many jobs (default 20)")
+    ls.add_argument("--offline", action="store_true", help="do not ask the broker for states")
+    ls.add_argument("--json", action="store_true", help="a JSON array instead of a table")
     return p
 
 
@@ -229,6 +393,8 @@ def main(
     try:
         if a.command == "submit":
             return submit(a, env)
+        if a.command == "list":
+            return list_jobs(a, env)
         if a.command == "follow-up":
             return follow_up(a, env)
         return wait(a, env, sleep, clock)

@@ -3,6 +3,7 @@ checks the hand-back in the inbox against the broker's hash."""
 
 import hashlib
 import json
+import os
 
 import pytest
 from fleet_broker import agent, enqueue, transfer
@@ -277,3 +278,380 @@ def test_follow_up_of_a_failed_preflight_is_refused(tmp_path, env, posted, monke
     assert (
         posted == [] and "never ran (preflight failed): submit it again" in capsys.readouterr().err
     )
+
+
+# ---- list: which agent jobs ran, are running, or how they ended (derived text never printed) ----
+
+MARK = "SECRETMARK-7f3a"
+
+
+def put_brief(tmp_path, n, mtime, profile="metaphor", base=BASE, **extra):
+    doc = {
+        "schema": "agent-brief-v1",
+        "profile": profile,
+        "text": f"{MARK} task {n}",
+        "nonce": str(n),
+        **extra,
+    }
+    if base:
+        doc["base_commit"] = base
+    sha = agent.write_brief(tmp_path / "out", doc)
+    os.utime(tmp_path / "out" / f"{sha}.json", (mtime, mtime))
+    return sha
+
+
+def listed(monkeypatch, answer):
+    """Fake the broker: answer maps job_id -> state dict; every call is recorded."""
+    calls = []
+
+    def job_states(base_url, token, job_ids, *, sign, allow_http=False):
+        calls.append((list(job_ids), sign))
+        if isinstance(answer, Exception):
+            raise answer
+        return [answer.get(j, {"job_id": j, "state": "unknown", "attempts": 0}) for j in job_ids]
+
+    monkeypatch.setattr(transfer, "job_states", job_states)
+    return calls
+
+
+def test_list_with_an_empty_outbox_says_so(env, monkeypatch, capsys):
+    calls = listed(monkeypatch, {})
+    assert agent.main(["list"], env) == 0
+    assert "no agent jobs" in capsys.readouterr().out and calls == []
+
+
+def test_list_is_newest_first_and_limited(tmp_path, env, monkeypatch, capsys):
+    shas = [put_brief(tmp_path, n, 1_700_000_000 + n * 3600) for n in range(5)]
+    listed(monkeypatch, {})
+    assert agent.main(["list", "--limit", "3", "--json"], env) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [r["job_id"] for r in rows] == [agent.job_id_for(s) for s in reversed(shas[2:])]
+
+
+def test_list_default_limit_is_20(tmp_path, env, monkeypatch, capsys):
+    for n in range(25):
+        put_brief(tmp_path, n, 1_700_000_000 + n)
+    listed(monkeypatch, {})
+    assert agent.main(["list", "--json"], env) == 0
+    assert len(json.loads(capsys.readouterr().out)) == 20
+
+
+def test_list_shows_the_hand_back_outcome_reason_check_pr_and_worker(
+    tmp_path, env, monkeypatch, capsys
+):
+    sha = put_brief(tmp_path, 1, 1_700_000_000)
+    jid = agent.job_id_for(sha)
+    doc = {"job_id": jid, "outcome": "failed", "reason": "bad_output", "worker": "laptop", "profile": "metaphor",
+           "pr": {"number": 7, "url": "https://github.com/o/r/pull/7"}, "check": {"passed": False, "summary": MARK},
+           "report": MARK}  # fmt: skip
+    hb = handback(tmp_path, jid, doc)
+    listed(
+        monkeypatch,
+        {
+            jid: {
+                "job_id": jid,
+                "state": "done",
+                "attempts": 1,
+                "result_sha256": hb,
+                "done_by": "laptop",
+            }
+        },
+    )
+    assert agent.main(["list", "--json"], env) == 0
+    (row,) = json.loads(capsys.readouterr().out)
+    assert (row["job_id"], row["profile"], row["base"], row["state"]) == (
+        jid,
+        "metaphor",
+        BASE[:12],
+        "done",
+    )
+    assert (row["outcome"], row["reason"], row["check_passed"], row["worker"]) == (
+        "failed",
+        "bad_output",
+        False,
+        "laptop",
+    )
+    assert row["pr"] == "o/r#7"
+    assert agent.main(["list"], env) == 0
+    line = capsys.readouterr().out.splitlines()[-1]
+    for part in (
+        jid,
+        "metaphor",
+        BASE[:12],
+        "done",
+        "failed",
+        "bad_output",
+        "no",
+        "o/r#7",
+        "laptop",
+    ):
+        assert part in line
+
+
+def test_list_without_a_hand_back_shows_the_state(tmp_path, env, monkeypatch, capsys):
+    sha = put_brief(tmp_path, 1, 1_700_000_000)
+    jid = agent.job_id_for(sha)
+    listed(monkeypatch, {jid: {"job_id": jid, "state": "leased", "attempts": 1}})
+    assert agent.main(["list"], env) == 0
+    out = capsys.readouterr().out
+    assert "leased" in out and "mismatch" not in out
+
+
+def test_list_shows_a_hand_back_that_does_not_match(tmp_path, env, monkeypatch, capsys):
+    sha = put_brief(tmp_path, 1, 1_700_000_000)
+    jid = agent.job_id_for(sha)
+    handback(tmp_path, jid, {"job_id": jid, "outcome": "done", "report": MARK})
+    listed(
+        monkeypatch,
+        {jid: {"job_id": jid, "state": "done", "attempts": 1, "result_sha256": "0" * 64}},
+    )
+    assert agent.main(["list"], env) == 0
+    out = capsys.readouterr()
+    assert "hand-back mismatch" in out.out and MARK not in out.out + out.err
+
+
+def test_list_asks_the_broker_once_for_all_jobs_without_signing(tmp_path, env, monkeypatch):
+    for n in range(4):
+        put_brief(tmp_path, n, 1_700_000_000 + n)
+    calls = listed(monkeypatch, {})
+    assert agent.main(["list"], env) == 0
+    assert len(calls) == 1 and len(calls[0][0]) == 4 and calls[0][1] is False
+
+
+def test_list_degrades_to_a_question_mark_when_the_broker_fails(tmp_path, env, monkeypatch, capsys):
+    sha = put_brief(tmp_path, 1, 1_700_000_000)
+    listed(monkeypatch, transfer.TransferError("the broker is unreachable"))
+    assert agent.main(["list", "--json"], env) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out)[0]["state"] == "?" and agent.job_id_for(sha) in out.out
+    assert len(out.err.strip().splitlines()) == 1 and "TransferError" in out.err
+    assert "unreachable" not in out.err  # the message text is never printed
+
+
+def test_list_degrades_when_there_is_no_token(tmp_path, env, monkeypatch, capsys):
+    put_brief(tmp_path, 1, 1_700_000_000)
+    del env["FLEET_ADMIN_TOKEN"]
+    assert agent.main(["list", "--json"], env) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out)[0]["state"] == "?" and len(out.err.strip().splitlines()) == 1
+
+
+def test_list_offline_never_calls_the_broker(tmp_path, env, monkeypatch, capsys):
+    put_brief(tmp_path, 1, 1_700_000_000)
+    calls = listed(monkeypatch, {})
+    assert agent.main(["list", "--offline", "--json"], env) == 0
+    assert calls == [] and json.loads(capsys.readouterr().out)[0]["state"] is None
+
+
+def test_list_never_prints_derived_text(tmp_path, env, monkeypatch, capsys):
+    sha = put_brief(tmp_path, 1, 1_700_000_000, profile=MARK, follow_up_of=MARK, message=MARK)
+    jid = agent.job_id_for(sha)
+    # a worker is a registry name; free text (it has spaces) is dropped, a bare name-shaped string cannot be told apart
+    doc = {"job_id": jid, "outcome": MARK, "reason": MARK, "worker": f"{MARK} is text", "profile": MARK, "report": MARK,
+           "pr": {"number": 3, "url": MARK}, "check": {"passed": True, "summary": MARK, "output": MARK},
+           "denied_calls": [MARK], "session_id": MARK}  # fmt: skip
+    hb = handback(tmp_path, jid, doc)
+    listed(monkeypatch, {jid: {"job_id": jid, "state": "done", "attempts": 1, "result_sha256": hb}})
+    for extra in ([], ["--json"], ["--offline"]):
+        assert agent.main(["list", *extra], env) == 0
+        out = capsys.readouterr()
+        assert MARK not in out.out + out.err
+
+
+def done_job(tmp_path, monkeypatch, doc, n=1, mtime=1_700_000_000):
+    sha = put_brief(tmp_path, n, mtime)
+    jid = agent.job_id_for(sha)
+    hb = handback(tmp_path, jid, {"job_id": jid, **doc})
+    listed(monkeypatch, {jid: {"job_id": jid, "state": "done", "attempts": 1, "result_sha256": hb}})
+    return jid
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"https://github.com/o/r/pull/7?q={MARK}",
+        f"https://github.com/o/r/pull/7#{MARK}",
+        f"https://example.com/{MARK}/o/r/pull/7",
+        f"https://github.com/o/r/pull/7/{MARK}",
+        f"https://github.com/o/{MARK} x/pull/7",
+    ],
+)
+def test_list_prints_the_pr_as_owner_repo_number_only(tmp_path, env, monkeypatch, capsys, url):
+    done_job(tmp_path, monkeypatch, {"outcome": "done", "pr": {"number": 7, "url": url}})
+    for extra in ([], ["--json"]):
+        assert agent.main(["list", *extra], env) == 0
+        out = capsys.readouterr()
+        assert MARK not in out.out + out.err
+        assert "#7" in out.out and "http" not in out.out
+
+
+def test_list_pr_from_a_real_url_and_without_one(tmp_path, env, monkeypatch, capsys):
+    done_job(
+        tmp_path,
+        monkeypatch,
+        {"pr": {"number": 7, "url": "https://github.com/Sour-Dev.x/g_p-f/pull/12"}},
+    )
+    assert agent.main(["list", "--json"], env) == 0
+    assert json.loads(capsys.readouterr().out)[0]["pr"] == "Sour-Dev.x/g_p-f#12"
+
+
+def test_list_pr_is_null_without_a_number_or_url(tmp_path, env, monkeypatch, capsys):
+    done_job(tmp_path, monkeypatch, {"pr": {"number": MARK, "url": MARK}})
+    assert agent.main(["list", "--json"], env) == 0
+    assert json.loads(capsys.readouterr().out)[0]["pr"] is None
+
+
+def test_list_an_oversized_inbox_file_is_unreadable_and_not_read(
+    tmp_path, env, monkeypatch, capsys
+):
+    a = put_brief(tmp_path, 1, 1_700_000_000)
+    b = put_brief(tmp_path, 2, 1_700_000_100)
+    ja, jb = agent.job_id_for(a), agent.job_id_for(b)
+    (tmp_path / "in").mkdir()
+    big = tmp_path / "in" / f"{ja}.json"
+    big.write_bytes(b" " * (agent.MAX_BRIEF_BYTES + 1))
+    reads = []
+    real = type(big).read_bytes
+    monkeypatch.setattr(type(big), "read_bytes", lambda self: reads.append(self.name) or real(self))
+    listed(monkeypatch, {ja: {"job_id": ja, "state": "done", "result_sha256": "0" * 64}})
+    assert agent.main(["list"], env) == 0
+    out = capsys.readouterr().out
+    assert "hand-back unreadable" in out and jb in out and ja in out
+    assert big.name not in reads
+
+
+@pytest.mark.parametrize("payload", ["[" * 200000, "{" * 200000, '{"a": ' * 100000])
+def test_list_a_deeply_nested_file_does_not_crash(tmp_path, env, monkeypatch, capsys, payload):
+    a = put_brief(tmp_path, 1, 1_700_000_000)
+    b = put_brief(tmp_path, 2, 1_700_000_100)
+    ja, jb = agent.job_id_for(a), agent.job_id_for(b)
+    raw = payload.encode()
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in" / f"{ja}.json").write_bytes(raw)
+    (tmp_path / "out" / f"{b}.json").write_bytes(raw)  # the other brief is nested too
+    listed(
+        monkeypatch,
+        {ja: {"job_id": ja, "state": "done", "result_sha256": hashlib.sha256(raw).hexdigest()}},
+    )
+    assert agent.main(["list", "--json"], env) == 0
+    rows = {r["job_id"]: r for r in json.loads(capsys.readouterr().out)}
+    assert rows[ja]["handback"] == "unreadable" and rows[jb]["brief"] == "unreadable"
+    assert rows[ja]["brief"] == "ok"
+
+
+def test_list_a_corrupt_or_oversized_outbox_brief_is_one_unreadable_row(
+    tmp_path, env, monkeypatch, capsys
+):
+    good = put_brief(tmp_path, 1, 1_700_000_000)
+    bad = "a" * 64
+    huge = "b" * 64
+    (tmp_path / "out" / f"{bad}.json").write_text("{" + MARK, encoding="utf-8")
+    (tmp_path / "out" / f"{huge}.json").write_bytes(b" " * (agent.MAX_BRIEF_BYTES + 1))
+    listed(monkeypatch, {})
+    for extra in ([], ["--json"]):
+        assert agent.main(["list", *extra], env) == 0
+        out = capsys.readouterr()
+        assert MARK not in out.out + out.err
+        assert agent.job_id_for(good) in out.out and agent.job_id_for(bad) in out.out
+        assert agent.job_id_for(huge) in out.out
+    assert agent.main(["list"], env) == 0
+    assert capsys.readouterr().out.count("brief unreadable") == 2
+
+
+@pytest.mark.parametrize("content", ["[1, 2]", '"text"', "null"])
+def test_list_a_hand_back_that_is_not_an_object_is_unreadable_not_a_mismatch(
+    tmp_path, env, monkeypatch, capsys, content
+):
+    sha = put_brief(tmp_path, 1, 1_700_000_000)
+    jid = agent.job_id_for(sha)
+    (tmp_path / "in").mkdir()
+    raw = content.encode()
+    (tmp_path / "in" / f"{jid}.json").write_bytes(raw)
+    listed(
+        monkeypatch,
+        {jid: {"job_id": jid, "state": "done", "result_sha256": hashlib.sha256(raw).hexdigest()}},
+    )
+    assert agent.main(["list"], env) == 0
+    out = capsys.readouterr().out
+    assert "hand-back unreadable" in out and "mismatch" not in out
+
+
+def test_list_a_garbage_inbox_file_never_prints_its_content(tmp_path, env, monkeypatch, capsys):
+    sha = put_brief(tmp_path, 1, 1_700_000_000)
+    jid = agent.job_id_for(sha)
+    (tmp_path / "in").mkdir()
+    raw = f"\xff{MARK} not json".encode("latin-1")
+    (tmp_path / "in" / f"{jid}.json").write_bytes(raw)
+    listed(
+        monkeypatch,
+        {jid: {"job_id": jid, "state": "done", "result_sha256": hashlib.sha256(raw).hexdigest()}},
+    )
+    for extra in ([], ["--json"]):
+        assert agent.main(["list", *extra], env) == 0
+        out = capsys.readouterr()
+        assert MARK not in out.out + out.err and "unreadable" in out.out
+
+
+@pytest.mark.parametrize(
+    "error", [transfer.TransferError(MARK), ValueError(MARK), enqueue.UploadFailed(MARK)]
+)
+def test_list_a_broker_error_prints_only_its_type(tmp_path, env, monkeypatch, capsys, error):
+    put_brief(tmp_path, 1, 1_700_000_000)
+    listed(monkeypatch, error)
+    assert agent.main(["list"], env) == 0
+    out = capsys.readouterr()
+    assert MARK not in out.out + out.err and type(error).__name__ in out.err
+
+
+def test_list_caps_the_worker_at_64_characters(tmp_path, env, monkeypatch, capsys):
+    done_job(tmp_path, monkeypatch, {"worker": "w" * 65})
+    assert agent.main(["list", "--json"], env) == 0
+    assert json.loads(capsys.readouterr().out)[0]["worker"] is None
+    done_job(tmp_path, monkeypatch, {"worker": "w" * 64})
+    assert agent.main(["list", "--json"], env) == 0
+    assert json.loads(capsys.readouterr().out)[0]["worker"] == "w" * 64
+
+
+@pytest.mark.parametrize("base", ["C" * 40, "xyz", "c" * 11, ["c" * 12], {"a": MARK}, 123456789012])
+def test_list_base_is_12_lowercase_hex_or_nothing(tmp_path, env, monkeypatch, capsys, base):
+    put_brief(tmp_path, 1, 1_700_000_000, base=None, base_commit=base)
+    listed(monkeypatch, {})
+    assert agent.main(["list", "--json"], env) == 0
+    out = capsys.readouterr().out
+    assert json.loads(out)[0]["base"] is None and MARK not in out
+
+
+def test_list_ignores_outbox_names_that_are_not_a_64_hex_hash(tmp_path, env, monkeypatch, capsys):
+    sha = put_brief(tmp_path, 1, 1_700_000_000)
+    for name in ("notes.json", ("A" * 64) + ".json", ("a" * 63) + ".json", ("a" * 64) + ".txt"):
+        (tmp_path / "out" / name).write_text("{}", encoding="utf-8")
+    listed(monkeypatch, {})
+    assert agent.main(["list", "--json"], env) == 0
+    assert [r["job_id"] for r in json.loads(capsys.readouterr().out)] == [agent.job_id_for(sha)]
+
+
+def test_list_a_directory_named_like_a_brief_does_not_crash(tmp_path, env, monkeypatch, capsys):
+    sha = put_brief(tmp_path, 1, 1_700_000_000)
+    d = "d" * 64
+    (tmp_path / "out" / f"{d}.json").mkdir()
+    listed(monkeypatch, {})
+    assert agent.main(["list", "--json"], env) == 0
+    ids = [r["job_id"] for r in json.loads(capsys.readouterr().out)]
+    assert agent.job_id_for(sha) in ids
+
+
+def test_list_limit_zero_is_refused(tmp_path, env, monkeypatch, capsys):
+    put_brief(tmp_path, 1, 1_700_000_000)
+    calls = listed(monkeypatch, {})
+    assert agent.main(["list", "--limit", "0"], env) == 2
+    assert "at least 1" in capsys.readouterr().err and calls == []
+
+
+def test_list_a_hand_back_is_unverified_when_the_broker_is_down(tmp_path, env, monkeypatch, capsys):
+    sha = put_brief(tmp_path, 1, 1_700_000_000)
+    jid = agent.job_id_for(sha)
+    handback(tmp_path, jid, {"job_id": jid, "outcome": "done"})
+    listed(monkeypatch, transfer.TransferError("down"))
+    assert agent.main(["list", "--json"], env) == 0
+    row = json.loads(capsys.readouterr().out)[0]
+    assert row["handback"] == "unverified" and row["outcome"] == "done"
