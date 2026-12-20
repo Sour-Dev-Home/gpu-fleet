@@ -2196,7 +2196,7 @@ target tracking: a metric, a target (free memory above a reserve), and scale-out
 - **Claude itself is cheap:** 15 claude processes held 1.9 GB of working set; one laptop agent job peaked at 250 MB
   for its whole tree, and at 1,081 MB while it ran a 6-process `dotnet` build.
 - **The full gpu-fleet check (`scripts/check.sh`):** 26 min 28 s on the desktop, CPU 15% on average and 91% at the
-  peak. Free memory fell from 9.3 GB to 6.8 GB at the lowest, so the check costs about **2.5 GB**. Docker's Postgres VM
+  peak. Free memory fell from 9.3 GB to 6.8 GB at the lowest, so the check costs about **2.4 GB** (2,495 MB). Docker's Postgres VM
   was 2.1 GB of it, outside the step's own process tree.
 - **The C# build of the Metaphor mod could not be measured here:** MSBuild started 16 nodes (one per logical CPU, about
   130 MB each) plus a 631 MB compiler server, free memory ran critically low, and Claude Code killed the run. The 16
@@ -2210,4 +2210,7 @@ target tracking: a metric, a target (free memory above a reserve), and scale-out
     tests ran. The drop in the PC's free memory is the reliable cost, and it is what the phase-2 gate will read.
   - Two `test_backup_tf_state` cases for Windows PowerShell 5.1 failed (a BOM) only when the check was started from
     pwsh 7; run from Git Bash they pass 32 of 32. The test should not depend on its parent shell.
-- **Next:** measure the C# build on the laptop and capped here (`-m:4 -nodeReuse:false`); then phase 2, the gate.
+- **The C# build capped at 4 nodes** (`-m:4 -nodeReuse:false`, no shared compiler): all tests passed in 63 s, and free memory
+  fell by 2,357 MB (2.3 GB); its own processes peaked at 1.8 GB, with none left running afterwards. It was probably an
+  incremental build, because the killed run had compiled part of it.
+- **Next:** a clean C# build on the laptop; then phase 2, the gate.
