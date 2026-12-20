@@ -210,14 +210,8 @@ With `worker_token_registry` false (the legacy setup), both `-previous` secrets 
 `fleet-admin-token-previous` does, and worker tokens rotate per registry entry instead (revoke or replace one entry in
 `fleet-worker-tokens`, see "Revoke one token" below). A revision that references a secret with no version can't
 start, so versions come first, then the flag. The steps below apply to the admin token, and to the worker token only in
-the legacy setup.
-1. Copy the current values into versions of `fleet-worker-token-previous` and `fleet-admin-token-previous` (the step 4
-   commands, reading the current token from the vault, e.g. a `..._PREVIOUS` vault entry as in docs/secrets.md).
-2. Add the NEW tokens as new versions of `fleet-worker-token` and `fleet-admin-token` (step 4 commands).
-3. Apply with `TF_VAR_rotation_in_progress=true`: a new revision passes the previous tokens too and reads `latest`.
-   Both old and new tokens now work. Switch the workers.
-4. Set `rotation_in_progress` back to false and apply (the env refs go). Then disable and destroy superseded versions
-   (`gcloud secrets versions disable N --secret=...`, then `gcloud secrets versions destroy N --secret=...`): the free tier is 6 active versions.
+the legacy setup. The steps are in `docs/runbook.md`, "Rotating admin and worker tokens", *Rotation with the overlap*
+(the secret-adding commands are step 4 above).
 
 ## Announcing a worker release (ADR 0095)
 
@@ -283,7 +277,8 @@ moves the pin, and plans with the live image digests; it first checks that the b
 no newer enabled version exists, and it refuses unless the only change is the registry version (runbook "If a run is
 refused or interrupted" covers a stop mid-run). Then
 review the plan and `scripts/tf-fleet.ps1 apply tfplan` (ADR 0045); the next request with that token gets 401 once the new revision serves. Then disable and destroy the
-old versions, never the pinned one (`gcloud secrets versions disable N --secret=fleet-worker-tokens`, then `destroy`):
+old versions, never the pinned one (`gcloud secrets versions disable N --secret=fleet-worker-tokens`, a day later
+`gcloud secrets versions destroy N --secret=fleet-worker-tokens`):
 a pin set back to an old version would trust the revoked token again. Then `Remove-Secret -Vault fleet -Name
 FLEET_WORKER_TOKEN_<NAME>`. A new version alone changes nothing: the broker serves the pinned one.
 
@@ -534,12 +529,9 @@ switch that has fired still shows only `public` "to add" in a plan.
 Put the expiry date in the vault entry's metadata or your calendar; a token that expires silently looks like "no data".
 In every case: create the NEW token first, switch the consumer, then delete the old token in the console.
 - **Broker** (`FLEET_GRAFANA_TOKEN_BROKER`): Grafana console, add a token to the `fleet-broker` policy; `Set-Secret -Vault
-  fleet -Name FLEET_GRAFANA_TOKEN_BROKER` (prompts); add the Secret Manager version with the command above; start a
-  new revision (this secret is still read at `latest`, so roll it: `gcloud run services update fleet-broker --region
-  us-central1 --update-env-vars "ROLLED_AT=$((Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ'))"`, a bare
-  update being refused; then plan and apply with `scripts/tf-fleet.ps1` to remove `ROLLED_AT` and gcloud's `client`
-  fields, the drift this roll leaves, ADR 0045); then delete the old token in the
-  console and disable and destroy the old secret version.
+  fleet -Name FLEET_GRAFANA_TOKEN_BROKER` (prompts); add the Secret Manager version with the command above; bump
+  `grafana_token_version` in `$LiveVars` (`scripts/tf-fleet.ps1`), plan, review, apply (ADR 0126); confirm broker
+  metrics arrive in Grafana; then delete the old token in the console and disable and destroy the old secret version.
 - **Alloy on the PC** (`FLEET_GRAFANA_TOKEN_PC_ALLOY`): new token on the `pc-alloy` policy; `Set-Secret`; run
   `scripts/setup-alloy.ps1` again (it rewrites the ACL-protected token file and restarts the service); delete the old token.
 - **Worker** (`FLEET_GRAFANA_TOKEN_PC_WORKER`): new token on the `pc-worker` policy; `Set-Secret`; the next process

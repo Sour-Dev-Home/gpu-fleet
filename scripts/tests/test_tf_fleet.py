@@ -20,7 +20,18 @@ pytestmark = pytest.mark.skipif(PWSH is None, reason="needs PowerShell 7 (pwsh)"
 # The registry pin moves with every invite and revocation (ADR 0045): read it from the wrapper, so only the
 # wrapper's one line changes then. test_the_live_registry_is_pinned_to_a_version_number checks what it holds.
 PIN = re.search(r"'(worker_registry_version=[^']*)'", SCRIPT.read_text(encoding="utf-8")).group(1)
-LIVE = ["-var", "grafana_export=true", "-var", "worker_token_registry=true", "-var", PIN]
+LIVE = [
+    "-var",
+    "grafana_export=true",
+    "-var",
+    "worker_token_registry=true",
+    "-var",
+    "admin_token_version=2",
+    "-var",
+    "grafana_token_version=1",
+    "-var",
+    PIN,
+]
 NAMES = (
     "TF_VAR_project_id",
     "TF_VAR_alert_email",

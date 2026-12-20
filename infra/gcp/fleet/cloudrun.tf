@@ -98,7 +98,7 @@ resource "google_cloud_run_v2_service" "broker" {
           value_source {
             secret_key_ref {
               secret  = google_secret_manager_secret.token[env.value].secret_id
-              version = "latest"
+              version = var.worker_token_version # pinned on the live stack (ADR 0126)
             }
           }
         }
@@ -121,7 +121,7 @@ resource "google_cloud_run_v2_service" "broker" {
         value_source {
           secret_key_ref {
             secret  = google_secret_manager_secret.token["fleet-admin-token"].secret_id
-            version = "latest"
+            version = var.admin_token_version # pinned on the live stack (ADR 0126)
           }
         }
       }
@@ -190,14 +190,15 @@ resource "google_cloud_run_v2_service" "broker" {
           value_source {
             secret_key_ref {
               secret  = google_secret_manager_secret.grafana_token_broker.secret_id
-              version = "latest"
+              version = var.grafana_token_version # pinned on the live stack (ADR 0126)
             }
           }
         }
       }
 
       # Only during a token rotation (README): the broker also accepts the previous tokens. With the registry
-      # the worker side rotates by entry (README), so only the admin token has a previous one.
+      # the worker side rotates by entry (README), so only the admin token has a previous one. These stay at
+      # "latest" on purpose (ADR 0126): the overlap exists only while the flag is true, and its plan is the review.
       dynamic "env" {
         for_each = var.rotation_in_progress ? merge(
           var.worker_token_registry ? {} : { FLEET_WORKER_TOKEN_PREVIOUS = "fleet-worker-token-previous" },

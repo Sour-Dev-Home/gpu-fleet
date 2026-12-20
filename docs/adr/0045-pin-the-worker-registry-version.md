@@ -2,6 +2,8 @@
 
 **Status:** Accepted (maintainer, 2026-12-03)
 **Date:** 2026-12-02
+**Amended by:** [0126](0126-pin-the-broker-secret-versions.md): the admin, legacy worker and Grafana tokens are
+pinned the same way.
 **Supersedes:** the amendment to [0029](0029-named-worker-tokens.md) ("how a revocation reaches the running broker"):
 the out-of-band `gcloud ... --update-env-vars ROLLED_AT=...` roll.
 
