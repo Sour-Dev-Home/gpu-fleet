@@ -1,6 +1,6 @@
 # 0130. Agent workers take as many jobs as predicted memory and dependencies allow
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-20)
 **Date:** 2026-12-20
 **Builds on:** [0120](0120-agent-concurrency-follows-measured-memory.md), [0122](0122-heavy-steps-wait-for-free-memory.md)
 **Amends:** [0117](0117-claude-agent-briefs-run-as-fleet-jobs.md) (one job per worker; how dependent jobs are queued)
