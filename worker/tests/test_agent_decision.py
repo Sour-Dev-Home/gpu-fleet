@@ -68,12 +68,50 @@ def test_a_valid_decision_hands_back_needs_decision_with_work_pushed_and_no_pr(e
     assert attempt["outcome"] == "needs_decision" and "pr" not in attempt
 
 
-def decision_runner(env, monkeypatch, lookup, **profile):
+def decision_runner(env, monkeypatch, lookup, prs=lambda repo, job_id: [], **profile):
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "decision")
     repo, base = make_repo(env)
     remote = with_remote(env, repo)
     profiles = load_profiles(write_profiles(env / "profiles.json", repo, env, **profile))
-    return make_agent(profiles, pr_lookup=lookup, worker_name="laptop"), base, remote
+    agent = make_agent(profiles, pr_lookup=lookup, pr_list=prs, worker_name="laptop")
+    return agent, base, remote
+
+
+def test_a_decision_is_asked_but_nothing_pushed_when_gh_cannot_say_whether_a_pr_exists(
+    env, monkeypatch, caplog
+):
+    # gh failed: a PR with auto-merge on may exist, and a WIP push onto its branch could merge half-done work
+    runner, base, remote = decision_runner(
+        env, monkeypatch, lambda wt: None, prs=lambda repo, job_id: None
+    )
+    with caplog.at_level("WARNING"):
+        hb = run(runner, brief_bytes(base), job_id="agent-q")
+    assert (hb["outcome"], hb["pushed"]) == ("needs_decision", False)
+    assert hb["decision"] == DECISION
+    assert git("branch", "--list", cwd=remote) == ""
+    assert any("could not check for a PR" in r.getMessage() for r in caplog.records)
+
+
+def test_a_decision_is_ignored_when_the_job_list_shows_a_pr_the_branch_lookup_missed(
+    env, monkeypatch
+):
+    rows = [{"number": 9, "state": "OPEN", "head": "agent/agent-q"}]
+    runner, base, remote = decision_runner(
+        env, monkeypatch, lambda wt: None, prs=lambda repo, job_id: rows
+    )
+    hb = run(runner, brief_bytes(base), job_id="agent-q")
+    assert hb["outcome"] != "needs_decision" and "decision" not in hb
+    assert git("branch", "--list", cwd=remote) == ""
+
+
+def test_a_pr_on_another_attempts_branch_does_not_stop_this_attempts_push(env, monkeypatch):
+    rows = [{"number": 8, "state": "CLOSED", "head": "agent/agent-q-1"}]
+    runner, base, remote = decision_runner(
+        env, monkeypatch, lambda wt: None, prs=lambda repo, job_id: rows
+    )
+    hb = run(runner, brief_bytes(base), job_id="agent-q")
+    assert (hb["outcome"], hb["pushed"]) == ("needs_decision", True)
+    assert "agent/agent-q" in git("branch", "--list", cwd=remote)
 
 
 def test_a_decision_hands_back_no_pr_when_the_lookup_finds_none(env, monkeypatch):

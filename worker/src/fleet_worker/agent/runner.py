@@ -766,25 +766,40 @@ def make_agent(
             except JobFailed as e:
                 return finish("failed", e.reason)
             decision = None
+            may_push = True
             if decisions and _has_decision(seen["doc"]):
                 # ADR 0129: the agent stopped to ask. Neither done nor failed: no PR, no checks, no resume loop.
                 decision = parse_decision(seen["doc"]["structured_output"]["decision"])
                 if decision is None:
                     return finish("failed", "bad_output")
-                if pr_lookup(path) is not None:
+                # `gh pr view` answers None for "no PR" and for a gh failure alike, so an empty answer is confirmed
+                # by the job's PR list, which tells the two apart (None: gh cannot say).
+                found = pr_lookup(path)
+                rows = [] if found is not None else pr_list(profile.repo, job.job_id)
+                if found is not None or any(r["head"] == branch for r in rows or []):
                     # a PR is open: the agent is delivering, so the stop is dropped and the normal path decides
                     log.warning(
                         "agent decision ignored: the job already has a PR",
                         extra={"job_id": job.job_id},
                     )
                     decision = None
-            if decision is not None:
-                pushed = worktree.save_and_push(path, branch)
-                if not pushed:
+                elif rows is None:
+                    # Fail closed: a PR with auto-merge on may exist, and a WIP commit pushed onto its branch could
+                    # merge half-done work. The question still reaches the maintainer; the work stays in the worktree.
                     log.warning(
-                        "agent work could not be pushed for a decision",
+                        "agent decision: could not check for a PR, so the work is not pushed",
                         extra={"job_id": job.job_id},
                     )
+                    may_push = False
+            if decision is not None:
+                pushed = False
+                if may_push:
+                    pushed = worktree.save_and_push(path, branch)
+                    if not pushed:
+                        log.warning(
+                            "agent work could not be pushed for a decision",
+                            extra={"job_id": job.job_id},
+                        )
                 return finish("needs_decision", None, decision=decision, pushed=pushed)
             try:
                 keepalive()
