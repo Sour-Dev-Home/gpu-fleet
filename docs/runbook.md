@@ -267,11 +267,11 @@ removed.
 **Steps.**
 - *Named worker token (the normal case now):* make a second entry (`new-worker-token.ps1 -Name pc2 ...`), add it to the
   registry, move the worker to it, then revoke the old one (section above).
-- *Admin token:* the `-previous` overlap in the GCP README "Rotating the broker's tokens": put the current value in
+- *Admin token:* the `-previous` overlap, *Rotation with the overlap* below: put the current value in
   `fleet-admin-token-previous`, add the new value to `fleet-admin-token`, then in one plan set `admin_token_version`
   (and `worker_token_version` in the legacy setup) to the new number together with
   `TF_VAR_rotation_in_progress=true`, switch the callers, set the flag back to false and apply, then disable and
-  destroy the superseded versions (the free tier holds 6 active versions). Full list below.
+  destroy the superseded versions (the free tier holds 6 active versions). The numbered list below is the one source.
 - *Leaked, not routine:* skip the overlap and replace at once ([secrets.md](secrets.md) "Rotating broker tokens").
 - *Grafana tokens* (90-day expiry): GCP README "Rotating the Grafana tokens": add the version, bump
   `grafana_token_version` in `$LiveVars`, plan, review, apply.
@@ -285,9 +285,9 @@ step 4 of the GCP README (`44 True`): a stray newline makes the broker reject it
 variable defaults to `latest`; the live stack must pin a number in `$LiveVars` in `scripts/tf-fleet.ps1`. Until
 that number is set, the pin does nothing on the live broker.
 
-*First-time pinning.* Before the first pin, run `gcloud secrets versions list <secret> --filter=state=enabled
---sort-by=~name --limit=1` for each secret and pin that number (the newest enabled version is what `latest` serves
-now). The plan must show only the version strings and one new revision; anything else, stop.
+*First-time pinning.* Before the first pin, run `gcloud secrets versions describe latest --secret=<secret>
+--format="value(name.basename())"` for each secret and pin that number (it is exactly what `latest` serves now; a
+text sort of version names would put 9 after 10). The plan must show only the version strings and one new revision; anything else, stop.
 
 *Rotation with the overlap (one procedure).*
 1. Put the old value into `fleet-admin-token-previous` (a new version; the legacy worker token likewise into
@@ -300,7 +300,10 @@ now). The plan must show only the version strings and one new revision; anything
 4. Review: `infra-reviewer`, then the maintainer; `tf apply tfplan`.
 5. Move the callers (`FLEET_ADMIN_TOKEN` in the vault, then each tool that uses it); an authenticated admin call works
    with the new value and still with the old one through `-previous`.
-6. Turn `rotation_in_progress` off; plan and apply (the `-previous` refs go); `/lease` with the old value gives 401.
+6. Turn `rotation_in_progress` off; plan and apply (the `-previous` refs go); an admin call with the old value gives 401. The broker has no read-only admin
+   endpoint (all are POST), and auth runs before the handler, so use `POST /jobs/<unknown-id>/cancel`: 401 means the
+   old token is rejected, a 404 means it still works. `/lease` proves nothing for admin tokens (it never accepts them);
+   use it only for the old legacy worker token.
 7. Disable the old version, wait one day, destroy it, never the pinned one. Ship the pin change in a PR the same day.
 
 *Rollback.* Before the old version is disabled, roll back by setting the pin back to the old number, then plan and

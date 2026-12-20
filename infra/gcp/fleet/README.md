@@ -210,15 +210,8 @@ With `worker_token_registry` false (the legacy setup), both `-previous` secrets 
 `fleet-admin-token-previous` does, and worker tokens rotate per registry entry instead (revoke or replace one entry in
 `fleet-worker-tokens`, see "Revoke one token" below). A revision that references a secret with no version can't
 start, so versions come first, then the flag. The steps below apply to the admin token, and to the worker token only in
-the legacy setup.
-1. Copy the current values into versions of `fleet-worker-token-previous` and `fleet-admin-token-previous` (the step 4
-   commands, reading the current token from the vault, e.g. a `..._PREVIOUS` vault entry as in docs/secrets.md).
-2. Add the NEW tokens as new versions of `fleet-worker-token` and `fleet-admin-token` (step 4 commands).
-3. In one plan, set `admin_token_version` (and `worker_token_version` in the legacy setup) to the new version number
-   in `$LiveVars` and `TF_VAR_rotation_in_progress=true` (ADR 0126): a new revision passes the previous tokens too
-   and reads the pinned new version. Both old and new tokens now work. Switch the workers.
-4. Set `rotation_in_progress` back to false and apply (the env refs go). Then disable and destroy superseded versions
-   (`gcloud secrets versions disable N --secret=...`, then `gcloud secrets versions destroy N --secret=...`): the free tier is 6 active versions.
+the legacy setup. The steps are in `docs/runbook.md`, "Rotating admin and worker tokens", *Rotation with the overlap*
+(the secret-adding commands are step 4 above).
 
 ## Announcing a worker release (ADR 0095)
 
@@ -536,8 +529,8 @@ Put the expiry date in the vault entry's metadata or your calendar; a token that
 In every case: create the NEW token first, switch the consumer, then delete the old token in the console.
 - **Broker** (`FLEET_GRAFANA_TOKEN_BROKER`): Grafana console, add a token to the `fleet-broker` policy; `Set-Secret -Vault
   fleet -Name FLEET_GRAFANA_TOKEN_BROKER` (prompts); add the Secret Manager version with the command above; bump
-  `grafana_token_version` in `$LiveVars` (`scripts/tf-fleet.ps1`), plan, review, apply (ADR 0126); then delete the
-  old token in the console and disable and destroy the old secret version.
+  `grafana_token_version` in `$LiveVars` (`scripts/tf-fleet.ps1`), plan, review, apply (ADR 0126); confirm broker
+  metrics arrive in Grafana; then delete the old token in the console and disable and destroy the old secret version.
 - **Alloy on the PC** (`FLEET_GRAFANA_TOKEN_PC_ALLOY`): new token on the `pc-alloy` policy; `Set-Secret`; run
   `scripts/setup-alloy.ps1` again (it rewrites the ACL-protected token file and restarts the service); delete the old token.
 - **Worker** (`FLEET_GRAFANA_TOKEN_PC_WORKER`): new token on the `pc-worker` policy; `Set-Secret`; the next process

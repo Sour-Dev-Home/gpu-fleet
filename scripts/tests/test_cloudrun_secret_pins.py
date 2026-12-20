@@ -1,6 +1,6 @@
 """ADR 0126: the broker's Secret Manager references name a version, never a literal "latest".
 
-With "latest", adding a secret version changes what the next revision reads and no plan line shows it. Each
+With "latest", adding a secret version changes what every new instance reads, at startup, and no plan line shows it. Each
 reference takes a variable (default "latest", so a fresh clone plans as before; the live stack pins a number).
 The only literal left is the "-previous" overlap, which exists only while rotation_in_progress is true.
 """

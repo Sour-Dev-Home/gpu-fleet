@@ -24,16 +24,16 @@ replacement.
   as for the registry. Until the maintainer sets them, a plan on the live stack shows no change.
 - The two `-previous` secrets stay at `latest`. They are read only while `rotation_in_progress` is true, and that
   flag's plan is itself the review of the overlap; a pin would add a variable that is set for a day.
-- The GPU job's token (`infra/gcp/fleet/job.tf:106`) stays at `latest` on purpose: it is read per execution and
-  rotated without an apply (`infra/gcp/fleet/README.md:320`).
-- First pin: read the newest enabled version (`gcloud secrets versions list <secret> --filter=state=enabled
-  --sort-by=~name --limit=1`) and pin that number, so the plan shows only the version strings and one new revision.
+- The GPU job's token (`job.tf`, its secret env block) stays at `latest` on purpose: it is read per
+  execution and rotated without an apply (`infra/gcp/fleet/README.md`, "Cloud Run job").
+- First pin: read what `latest` serves now (`gcloud secrets versions describe latest --secret=<secret>
+  --format="value(name.basename())"`) and pin that number, so the plan shows only the version strings and one new revision.
 - Rotation becomes: put the old value in `-previous`, add the new version, pin the new number together with
   `rotation_in_progress=true` in one plan, move the callers, turn the flag off, then disable the old version
   ([runbook](../runbook.md) "Rotating admin and worker tokens").
 - Rollback: before the old version is disabled, set the pin back to the old number, plan and apply. Disabling it
   ends rollback, since earlier revisions that reference it cannot start; if that happens, `gcloud secrets versions
-  enable N` brings it back.
+  enable N --secret=<secret>` brings it back.
 - A test (`scripts/tests/test_cloudrun_secret_pins.py`) fails if any reference in `cloudrun.tf` other than the
   `-previous` overlap is a literal `"latest"`.
 
