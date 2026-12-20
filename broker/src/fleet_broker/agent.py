@@ -1,6 +1,7 @@
 """fleet-agent (ADR 0117): hand a Claude Code brief to a fleet worker, wait for its hand-back, send a follow-up.
 
     fleet-agent submit BRIEF --profile P --base COMMIT [--model claude-sonnet] [--requires NAME ...] [--serial-group G]
+                       [--after JOB_ID ...]   (ADR 0130: start once those jobs are done and merged; --base "after")
     fleet-agent wait JOB_ID [--interval SECONDS] [--timeout MINUTES]   (exit 4: failed, 5: needs a decision)
     fleet-agent watch JOB_ID [--interval SECONDS] [--timeout MINUTES]  (inbox files only, no token; same exits)
     fleet-agent follow-up JOB_ID MESSAGE   (also how a needs_decision job is answered)
