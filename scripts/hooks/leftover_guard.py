@@ -124,10 +124,13 @@ def _running(tree: dict, procs: list[dict]) -> bool:
 def decide_main(payload: dict, procs: list[dict], me: int, trees: list[dict]) -> dict:
     """ADR 0133: at the main session's Stop, a process inside a subagent worktree that no running subagent owns
     (the worktree is unlocked, or locked by a pid that is no longer Claude Code) is a leftover."""
-    found = []
+    found, unowned = [], set()
     for t in trees:
         if not _running(t, procs):
-            found += leftovers(procs, t["path"], me)
+            here = leftovers(procs, t["path"], me)
+            found += here
+            if here:
+                unowned.add(t["path"])
     if not found:
         return {}
     if payload.get("stop_hook_active"):
@@ -135,14 +138,69 @@ def decide_main(payload: dict, procs: list[dict], me: int, trees: list[dict]) ->
             "systemMessage": f"leftover_guard: still running from subagent worktrees: {_describe(found)}."
         }
     ids = ",".join(str(p["pid"]) for p in found)
+    adopt_cmds = "; ".join(f"python {Path(__file__).as_posix()} adopt {t}" for t in sorted(unowned))
     return {
         "decision": "block",
         "reason": (
             f"Processes are running in subagent worktrees that no running subagent owns: {_describe(found)}. If "
-            f"your subagents started them, stop them (PowerShell: Stop-Process -Id {ids}) and tell the user; "
-            "otherwise, or if one must keep running, tell the user instead."
+            f"your subagents started them, stop them (PowerShell: Stop-Process -Id {ids}) and tell the user. If "
+            f"you started them yourself and they must keep running, adopt the worktree ({adopt_cmds}). Otherwise, "
+            "tell the user."
         ),
     }
+
+
+ADOPT_REASON = "claude main session (pid {pid})"
+
+
+def session_pid(procs: list[dict], me: int) -> int | None:
+    """The Claude Code running this command: the nearest ancestor named claude*, or None (a broken parent chain)."""
+    by_pid = {p["pid"]: p for p in procs}
+    seen, pid = set(), by_pid.get(me, {}).get("ppid")
+    while pid and pid not in seen:
+        seen.add(pid)
+        p = by_pid.get(pid)
+        if p is None:
+            return None
+        if (p.get("name") or "").lower().startswith("claude"):
+            return pid
+        pid = p.get("ppid")
+    return None
+
+
+def adopt(path: str, lock_pid: int | None, procs: list[dict], me: int, git) -> tuple[int, str]:
+    """ADR 0138: the main session takes over a subagent worktree it runs work in, by locking it with its own Claude
+    Code's pid, the way Claude Code locks a running subagent's. Then decide_main counts its processes as owned until
+    that Claude Code exits. `git(args)` returns (returncode, stderr). Returns (exit code, message)."""
+    if not Path(path).name.lower().startswith("agent-"):
+        return 1, f"not a subagent worktree (agent-*), so the guard never checks it: {path}"
+    mine = session_pid(procs, me)
+    if mine is None:
+        return 1, "no Claude Code above this command; run it from a Claude Code session's shell"
+    if lock_pid == mine:
+        return 0, f"already owned by this session (pid {mine})"
+    if lock_pid is not None and _running({"lock_pid": lock_pid}, procs):
+        return (
+            1,
+            f"locked by another running Claude Code (pid {lock_pid}); its subagent may still be working",
+        )
+    steps = (
+        [["worktree", "unlock", path]] if lock_pid is not None else []
+    )  # a lock naming a dead pid
+    steps.append(["worktree", "lock", "--reason", ADOPT_REASON.format(pid=mine), path])
+    for args in steps:
+        code, err = git(args)
+        if code:
+            return 1, f"git {' '.join(args[:2])} failed: {err.strip()}"
+    return (
+        0,
+        f"adopted {path} for this session (pid {mine}); `git worktree unlock` it before removing it",
+    )
+
+
+def _git(args: list[str]) -> tuple[int, str]:
+    r = subprocess.run(["git", *args], check=False, capture_output=True, text=True)
+    return r.returncode, r.stderr
 
 
 def _worktrees_dir(cwd: str) -> Path | None:
@@ -261,5 +319,14 @@ def run() -> int:
     return 0
 
 
+def adopt_cli(path: str) -> int:
+    wt = Path(path).resolve()
+    code, msg = adopt(str(wt), _lock_pid(wt), list_processes(), os.getpid(), _git)
+    print(f"leftover_guard: {msg}", file=sys.stderr if code else sys.stdout)
+    return code
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["adopt"] and len(sys.argv) == 3:
+        sys.exit(adopt_cli(sys.argv[2]))
     sys.exit(run())
