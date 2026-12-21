@@ -1,7 +1,9 @@
 """PreToolUse(Bash|PowerShell) guard: the git stash stack is shared by every worktree on the machine, so an agent may
-read it (list, show, create) and restore from it (apply, drop) but never write or pop it. A Python copy of the
-maintainer's user-level guard, for the worker's own Claude config. A call this hook cannot parse is denied (fail
-closed). Wrappers (bash -c, pwsh -c) are best-effort and not covered. Cases: no_git_stash.cases.json."""
+read it (list, show) and restore from it (apply, drop) but never write or pop it. `create` is denied too: on
+2026-12-21 a job refused a stash used create, a temporary ref and apply to do the same thing (ADR 0141). A Python
+copy of the maintainer's user-level guard, for the worker's own Claude config; setup.ps1 installs it. A call this
+hook cannot parse is denied (fail closed). Wrappers (bash -c, pwsh -c) are best-effort and not covered. Cases:
+no_git_stash.cases.json."""
 
 import json
 import re
@@ -16,7 +18,7 @@ GIT_OPTIONS = (
 STASH = re.compile(
     r"(?:^|[;&|(\n])\s*git"
     + GIT_OPTIONS
-    + r"\s+stash(?=\s*$|\s*[;&|)\n]|\s+-|\s+(?:push|save|pop|clear|store)\b)",
+    + r"\s+stash(?=\s*$|\s*[;&|)\n]|\s+-|\s+(?:push|save|pop|clear|create|store)\b)",
     re.MULTILINE,
 )
 
@@ -43,8 +45,9 @@ def main() -> None:
     if not isinstance(command, str) or not STASH.search(command):
         return  # no shell command (another tool), or nothing that writes the stash
     deny(
-        "git stash push/save/pop/clear/store and bare git stash are blocked (shared stash stack). Set work aside "
-        "with a temporary WIP commit; git stash list/show/apply/drop/create stay allowed."
+        "git stash push/save/pop/clear/create/store and bare git stash are blocked (shared stash stack). Set work "
+        "aside with a temporary WIP commit. Do not reach the same result another way. git stash "
+        "list/show/apply/drop stay allowed."
     )
 
 
