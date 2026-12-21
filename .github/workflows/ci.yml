@@ -13,7 +13,9 @@ concurrency:
 jobs:
   checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 20, not 15: the Python tests (check.sh tests) take 8.5-12.5 min and the whole job 11-15; two of three runs
+    # on 2026-12-21 hit 15:00 (PRs #281, #283). The limit catches a hung job, not a slow one.
+    timeout-minutes: 20
     # The broker's tests run against a real PostgreSQL (ADR 0020), each test in its own database.
     # Same image, same digest as compose.yaml (scripts/tests/test_postgres_pin.py). Throwaway: it
     # lives for this job on the runner and holds nothing but test data, so the password is not a secret.
