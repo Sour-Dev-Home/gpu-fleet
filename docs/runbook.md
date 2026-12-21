@@ -1396,7 +1396,9 @@ hand-back.
    `$env:FLEET_RUNNER = 'agent'; $env:FLEET_AGENT_PROFILES = '<profiles.json>'; $env:FLEET_AGENT_SUBMITTER = 'home'`
    (the laptop's SSH alias for the desktop), plus `FLEET_BROKER_URL` and `FLEET_RESULTS_HOST` as for any worker, then
    `./scripts/with-secrets.ps1 -Map @{ FLEET_WORKER_TOKEN = 'FLEET_WORKER_TOKEN_LAPTOP' } -- uv run --project worker fleet-worker`.
-   Its start line lists `prompt_versions=agent-v1,agent-v2` (new jobs are `agent-v2`; `agent-v1` jobs still drain).
+   Its start line lists `prompt_versions=agent-v1,agent-v2,agent-v3` (new jobs are `agent-v3`; `agent-v1` and `agent-v2` jobs still drain).
+   Update every worker before anything posts `agent-v3` jobs (the relay, `fleet-agent`): the broker hands a worker only
+   jobs whose prompt version it lists, so a worker without `agent-v3` never claims them and they wait queued.
    While a job runs it copies a progress report to the desktop every 5 minutes (below). At start it removes the worktrees whose PR is merged or closed,
    and those of attempts that failed (or never handed back) without a PR more than 7 days ago; branches stay.
 
@@ -1515,7 +1517,7 @@ and can be resubmitted under a new name. Every 60 s it writes `queue/status/<job
 own jobs, and stops writing one once the job is final (`done`, `dead` or `cancelled`). A failed poll prints
 `fleet-agent: status poll failed: <ExceptionType>` on stderr, once per job and type. Hand-backs still arrive in the
 inbox. When a job it polls is done and its hand-back says `needs_decision`, it prints `<job id>: needs a decision`
-once (never the question: answer with `fleet-agent follow-up` or `watch`). Its posts, like the CLI's, are `agent-v2`.
+once (never the question: answer with `fleet-agent follow-up` or `watch`). Its posts, like the CLI's, are `agent-v3`.
 
 If the relay dies, or filing a result fails, the claim stays in `queue/work/`. At the next start each leftover claim
 is filed as `{"error": "interrupted: it may have been posted; check queue/status or fleet-agent list --offline",
@@ -1553,8 +1555,16 @@ the worker keeps 7 days like a failed attempt's. `pushed: true` means the work i
 still in the laptop's worktree and the follow-up resumes there. If the job already has a PR, a `decision` is ignored
 (the normal path runs, and the worker logs `agent decision ignored`); a `decision` while the hand-back checks are being
 resumed is `failed: bad_output`. An `agent-v1` job (queued before the upgrade) gets the old preamble and its `decision`,
-if any, is ignored. A malformed `decision` (wrong type, over a length cap, 0 or more than 6 options) comes
-back as `failed: bad_output`. To see whether the policy line needs tightening, count `needs_decision` hand-backs per
+if any, is ignored. An `agent-v2` job gets ADR 0129's preamble ("adapt"); `agent-v3` (ADR 0141) says a denied call
+is not to be reached another way. A job that hits its time limit is still `failed: timeout`, and (ADR 0142) its
+hand-back now has `pushed`: `true` when the branch's existing commits were pushed (no PR; uncommitted edits stay in the
+worktree, uncommitted), `false` when there was nothing to push (no commit past the base), the push failed, or the
+branch has a PR (any state) or gh could not say (half-done commits must not land on a PR with auto-merge on), so the
+commits are only on the laptop and a follow-up resumes them. The branch is resolved once to a commit, and that commit is
+scanned for seeds and pushed. A branch with a seed file is not pushed and ends as `bad_input`; one whose seed check cannot run is
+not pushed either and ends with the check's own reason (`model_error` when git failed). Neither has `pushed`. A
+follow-up of an `agent-v3` job carries the same sentence as the preamble. A malformed `decision` (wrong type, over a
+length cap, 0 or more than 6 options) comes back as `failed: bad_output`. To see whether the policy line needs tightening, count `needs_decision` hand-backs per
 profile: `fleet-agent list --json` and filter on `outcome`.
 
 The hand-back is `derived` text and stays on the two machines. Besides the report it carries `outcome` (`done`,

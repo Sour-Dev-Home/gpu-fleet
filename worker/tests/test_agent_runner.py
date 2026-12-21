@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 import pytest
 from agent_fixtures import GIT_ENV, brief_bytes, git, make_repo, sha, write_profiles
 from fakes import DeclaringBroker, FakeClock, FakeStore
+from fleet_worker.agent import proc as agent_proc
 from fleet_worker.agent import runner as agent_runner
 from fleet_worker.agent import worktree
 from fleet_worker.agent.profile import Profile, load_profiles
@@ -32,14 +33,14 @@ def env(tmp_path, monkeypatch):
 
 def make_runner(
     tmp_path, monkeypatch, mode="ok", clock=time.monotonic, pr_lookup=lambda wt, branch: PR, wall=None,
-    pr_stop=lambda wt, branch, message: None, **profile
+    pr_stop=lambda wt, branch, message: None, pr_list=lambda repo, job_id: [], **profile
 ):  # not `setup`: pytest reserves that name  # fmt: skip
     monkeypatch.setenv("FAKE_CLAUDE_MODE", mode)
     repo, base = make_repo(tmp_path)
     profiles = load_profiles(write_profiles(tmp_path / "profiles.json", repo, tmp_path, **profile))
     extra = {"wall": wall} if wall else {}
     # no test asks the real gh: the job's PR list is empty unless a test says otherwise
-    extra.setdefault("pr_list", lambda repo, job_id: [])
+    extra["pr_list"] = pr_list
     # nor the real gh stopping a PR (ADR 0140): a test of that passes its own `pr_stop`
     runner = make_agent(profiles, pr_lookup=pr_lookup, pr_stop=pr_stop, worker_name="laptop", clock=clock,
                         **extra)  # fmt: skip
@@ -423,10 +424,10 @@ def test_no_time_left_after_the_builds_fails_before_claude(env, monkeypatch):
 
 
 def test_a_git_timeout_fails_retryable(tmp_path, monkeypatch):
-    def hang(cmd, **k):
-        raise subprocess.TimeoutExpired(cmd, 600)
+    def hang(cmd, stdin_text, cwd, env_, seconds):
+        return agent_proc.Ran(None, "", "", True)  # killed at its time limit
 
-    monkeypatch.setattr(worktree.subprocess, "run", hang)
+    monkeypatch.setattr(worktree, "run_command", hang)
     with pytest.raises(JobFailed) as e:
         worktree.head(tmp_path)
     assert (e.value.reason, e.value.detail, e.value.retryable) == (
@@ -484,7 +485,7 @@ def test_a_brief_this_worker_cannot_run_is_bad_input(env, monkeypatch, raw_of, d
 
 def test_the_runner_declares_what_the_broker_matches_on(env, monkeypatch):
     runner, _repo, _base = make_runner(env, monkeypatch)
-    assert runner.prompt_versions == frozenset({"agent-v1", "agent-v2"})  # v1 drains (ADR 0129)
+    assert runner.prompt_versions == frozenset({"agent-v1", "agent-v2", "agent-v3"})  # v1, v2 drain
     assert runner.models == frozenset({"claude-sonnet", "claude-opus"})
     assert runner.holds == frozenset({"profile:demo"}) and runner.wants_input is True
 

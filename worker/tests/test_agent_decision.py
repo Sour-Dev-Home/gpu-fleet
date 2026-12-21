@@ -22,7 +22,8 @@ def delivered(wt, branch):
 
 
 def make_runner(tmp_path, monkeypatch, mode="ok", **profile):
-    return _make_runner(tmp_path, monkeypatch, mode=mode, pr_lookup=delivered, **profile)
+    profile.setdefault("pr_lookup", delivered)
+    return _make_runner(tmp_path, monkeypatch, mode=mode, **profile)
 
 
 DECISION = {
@@ -272,11 +273,29 @@ def test_the_preamble_carries_the_decision_policy(env, monkeypatch):
     assert "decision" in call["stdin"] and "hard-to-undo" in call["stdin"]
 
 
-def test_agent_v2_is_current_and_agent_v1_jobs_are_still_accepted(env, monkeypatch):
+def test_agent_v3_is_current_and_v2_and_v1_jobs_are_still_accepted(env, monkeypatch):
     runner, _repo, base = make_runner(env, monkeypatch)
-    assert agent_runner.PROMPT_VERSION == "agent-v2"
-    assert runner.prompt_versions == frozenset({"agent-v1", "agent-v2"})
+    assert agent_runner.PROMPT_VERSION == "agent-v3"
+    assert runner.prompt_versions == frozenset({"agent-v1", "agent-v2", "agent-v3"})
     assert run(runner, brief_bytes(base), prompt_version="agent-v1")["outcome"] == "done"
+    assert run(runner, brief_bytes(base), prompt_version="agent-v2")["outcome"] == "done"
+
+
+def test_the_preamble_says_a_denied_call_is_not_reached_another_way(env, monkeypatch):
+    # ADR 0141: "adapt" invited a job to redo a refused action by another route
+    runner, _repo, base = make_runner(env, monkeypatch)
+    run(runner, brief_bytes(base), prompt_version="agent-v3")
+    (call,) = calls(env)
+    assert "do not reach it another way" in call["stdin"]
+    assert "adapt" not in call["stdin"]
+    assert "List each denied call in denied_calls." in call["stdin"]
+
+
+def test_a_queued_agent_v2_job_keeps_the_v2_preamble(env, monkeypatch):
+    runner, _repo, base = make_runner(env, monkeypatch)
+    run(runner, brief_bytes(base), prompt_version="agent-v2")
+    (call,) = calls(env)
+    assert "adapt" in call["stdin"] and "hard-to-undo" in call["stdin"]
 
 
 def test_a_follow_up_answers_a_decision_in_the_same_session_and_worktree(env, monkeypatch):
@@ -373,7 +392,7 @@ def test_cleanup_keeps_a_decision_worktree_for_seven_days_like_a_failed_attempt(
     assert not (env / "wt" / "agent-q").exists()
 
 
-def seeded(env, monkeypatch, mode, gh=None, stop=None):
+def seeded(env, monkeypatch, mode, gh=None, stop=None, **profile):
     """A profile with one seed file the fake agent force-adds to its commit (ADR 0140); a bare origin to push to.
     The PR stop is a stub that asks nothing (never the real gh, which depends on GH_REPO and the login); a test of
     the stop itself passes `gh`, a subprocess.run stand-in the real gh_stop_pr then runs through."""
@@ -385,7 +404,7 @@ def seeded(env, monkeypatch, mode, gh=None, stop=None):
         monkeypatch.setattr(github.subprocess, "run", gh)
         stop = github.gh_stop_pr
     runner, repo, _ = make_runner(
-        env, monkeypatch, mode=mode, seed_files=["secret.txt"], pr_stop=stop
+        env, monkeypatch, mode=mode, seed_files=["secret.txt"], pr_stop=stop, **profile
     )
     remote = with_remote(env, repo)
     (repo / ".gitignore").write_text("secret.txt\n", encoding="utf-8")

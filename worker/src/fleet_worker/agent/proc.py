@@ -68,7 +68,7 @@ def run_to_file(
 
 
 def run_command(
-    cmd: Sequence[str], stdin_text: str, cwd: Path, env: dict[str, str], seconds: float
+    cmd: Sequence[str], stdin_text: str, cwd: Path | None, env: dict[str, str], seconds: float
 ) -> Ran:
     proc = subprocess.Popen(
         list(cmd), cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

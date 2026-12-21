@@ -67,7 +67,7 @@ def test_submit_writes_the_brief_by_its_hash_and_queues_a_tailnet_job(
     )  # fmt: skip
     assert doc["requires"] == ["ghidra", "profile:metaphor"]
     assert job == {
-        "job_id": f"agent-{sha[:20]}", "input_sha256": sha, "model": "claude-sonnet", "prompt_version": "agent-v2",
+        "job_id": f"agent-{sha[:20]}", "input_sha256": sha, "model": "claude-sonnet", "prompt_version": "agent-v3",
         "data_class": "derived", "transport": "tailnet", "requires": ["ghidra", "profile:metaphor"],
         "serial_group": "geometry", "batch": "agent",  # `fleet-progress agent` shows a dead job's reason
     }  # fmt: skip
@@ -246,7 +246,7 @@ def test_follow_up_pins_a_new_job_to_the_worker_that_did_the_first(
     )  # fmt: skip
     assert job == {
         "job_id": f"agent-{job['input_sha256'][:20]}", "input_sha256": job["input_sha256"], "model": "claude-opus",
-        "prompt_version": "agent-v2", "data_class": "derived", "transport": "tailnet",
+        "prompt_version": "agent-v3", "data_class": "derived", "transport": "tailnet",
         "requires": ["profile:metaphor"], "pinned_to": "laptop", "batch": "agent",
     }  # fmt: skip
     assert capsys.readouterr().out.strip() == job["job_id"]

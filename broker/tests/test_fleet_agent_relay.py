@@ -86,7 +86,7 @@ def test_a_valid_submit_posts_a_tailnet_derived_job(tmp_path, env, posted, capsy
     assert job["requires"] == ["ghidra", "profile:metaphor"]
     assert (job["transport"], job["data_class"], job["batch"]) == ("tailnet", "derived", "agent")
     assert job["serial_group"] == "geometry" and job["model"] == "claude-sonnet"
-    assert job["prompt_version"] == "agent-v2"
+    assert job["prompt_version"] == "agent-v3"
     assert result(tmp_path, "a") == {"job_id": job["job_id"], "in_reply_to": sent_sha}  # N5
     assert (tmp_path / "queue" / "done" / "a.json").exists()
     assert not (tmp_path / "queue" / "a.json").exists()
@@ -199,9 +199,9 @@ def test_a_follow_up_for_a_job_this_relay_submitted_is_posted(tmp_path, env, pos
     )
     assert len(posted) == 2 and posted[1]["pinned_to"] == "laptop"
     assert [j["prompt_version"] for j in posted] == [
-        "agent-v2",
-        "agent-v2",
-    ]  # ADR 0129: both post paths
+        "agent-v3",
+        "agent-v3",
+    ]  # ADR 0141: both post paths
     assert result(tmp_path, "f") == {
         "job_id": posted[1]["job_id"],
         "in_reply_to": hashlib.sha256(

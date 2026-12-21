@@ -29,7 +29,9 @@ from pathlib import Path
 from . import enqueue, transfer
 from .enqueue import UploadFailed
 
-PROMPT_VERSION = "agent-v2"  # ADR 0129; the worker still accepts agent-v1 jobs while old ones drain
+PROMPT_VERSION = (
+    "agent-v3"  # ADR 0141; the worker still accepts agent-v1 and agent-v2 jobs while old ones drain
+)
 BRIEF_SCHEMA = "agent-brief-v1"
 MODELS = ("claude-sonnet", "claude-opus")
 # Every agent job's batch label: `fleet-progress agent` lists dead ones with their reason codes (a viewer cleared for

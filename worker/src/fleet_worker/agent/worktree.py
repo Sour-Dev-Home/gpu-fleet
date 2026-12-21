@@ -18,6 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ..loop import JobFailed
+from .proc import run_command
 
 log = logging.getLogger(__name__)
 
@@ -27,21 +28,26 @@ STALE_SECONDS = (
 )  # a failed attempt without a PR keeps its worktree this long, for a human to look
 
 
+GIT_SECONDS = 600.0  # a module value, so a test can shorten it
+
+
+def _git_env() -> dict[str, str]:
+    """git's environment (F8): the worker's own, minus its FLEET_* variables (the token), since a hook or a credential
+    helper runs code; and no prompt for a password, which nobody is there to answer."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("FLEET_")}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
 def _git(*args: str) -> subprocess.CompletedProcess:
-    """git, bounded at 10 minutes. A timeout (a stuck fetch, a locked index) is this machine's trouble, not the
-    job's: retryable. The detail names no path."""
-    try:
-        return subprocess.run(
-            ["git", *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            timeout=600,
-        )
-    except subprocess.TimeoutExpired:
-        raise JobFailed("model_error", "git timed out", retryable=True) from None
+    """git, bounded at GIT_SECONDS (10 minutes) through the agent runner's tree-killing helper: a timeout kills git
+    and what its hooks and helpers started, and the drain of their pipes is bounded too (a plain subprocess.run
+    timeout on Windows kills only git, then waits for pipes a hook's child still holds). A timeout (a stuck fetch, a
+    locked index) is this machine's trouble, not the job's: retryable. The detail names no path."""
+    ran = run_command(["git", *args], "", None, _git_env(), GIT_SECONDS)
+    if ran.timed_out:
+        raise JobFailed("model_error", "git timed out", retryable=True)
+    return subprocess.CompletedProcess(["git", *args], ran.returncode, ran.stdout, ran.stderr)
 
 
 def has_commit(repo: Path, rev: str) -> bool:
@@ -177,15 +183,33 @@ def head(path: Path) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def committed_seed(path: Path, base: str, seed_files: tuple[str, ...]) -> str | None:
-    """ADR 0140: the first seed path that any commit of the job (base..HEAD) touches, or None. Every commit's own
-    paths, not the net diff: a seed added in one commit and removed in the next is still in the pushed history. Merges
-    are shown against each parent, and renames are not paired, so a path moved away is named too. Paths only; a git
-    failure counts as "cannot tell" and raises (JobFailed on a timeout, else model_error), so nothing is pushed."""
+def branch_sha(path: Path, branch: str | None) -> str | None:
+    """The full commit SHA `refs/heads/<branch>` names now, or None (no branch, no such ref, git failed). The one
+    commit a push of the branch is scanned and sent as (ADR 0142), so a commit made after this call is in neither."""
+    if not branch:
+        return None
+    try:
+        r = _git(
+            "-C", str(path), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"
+        )
+    except (JobFailed, OSError):  # a git timeout, or git itself missing
+        return None
+    out = r.stdout.strip()
+    return out if r.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", out) else None
+
+
+def committed_seed(
+    path: Path, base: str, seed_files: tuple[str, ...], tip: str = "HEAD"
+) -> str | None:
+    """ADR 0140: the first seed path that any commit of the job (base..tip, HEAD unless a SHA is given) touches, or
+    None. Every commit's own paths, not the net diff: a seed added in one commit and removed in the next is still in
+    the pushed history. Merges are shown against each parent, and renames are not paired, so a path moved away is
+    named too. Paths only; a git failure counts as "cannot tell" and raises (JobFailed on a timeout, else
+    model_error), so nothing is pushed."""
     if not seed_files:
         return None
     r = _git("-C", str(path), "log", "--name-only", "--format=", "-z", "--no-renames",
-             "--diff-merges=separate", f"{base}..HEAD")  # fmt: skip
+             "--diff-merges=separate", f"{base}..{tip}")  # fmt: skip
     if r.returncode != 0:
         raise JobFailed("model_error", f"git log exit {r.returncode}", retryable=True)
     changed = {c.replace("\\", "/").casefold() for c in r.stdout.split("\0") if c}
@@ -218,12 +242,36 @@ def save_and_push(
                     return False
                 if _git(*c, "commit", "--quiet", "-m", subject).returncode != 0:
                     return False
-        # the worker's own commit may carry a seed; with no base there is no way to tell
-        if seed_files and (not base or committed_seed(path, base, seed_files)):
+        # One commit, after the worker's own: HEAD is read once, and that SHA is what is scanned and what is pushed
+        # (a process that commits later changes neither). With no branch there is no ref to name: HEAD, as before.
+        tip = head(path) if branch else "HEAD"
+        if branch and not tip:
             return False
-        target = f"HEAD:refs/heads/{branch}" if branch else "HEAD"
+        # the worker's own commit may carry a seed; with no base there is no way to tell
+        if seed_files and (not base or committed_seed(path, base, seed_files, tip)):
+            return False
+        target = f"{tip}:refs/heads/{branch}" if branch else "HEAD"
         return _git(*c, "push", "--quiet", "origin", target).returncode == 0
     except JobFailed:  # a git timeout
+        return False
+
+
+def push_commits(path: Path, branch: str, sha: str, base: str | None = None) -> bool:
+    """ADR 0142, a job stopped at its time limit: push `sha` (the one the caller resolved with branch_sha and
+    scanned) to the job's branch, and nothing else. Unlike save_and_push, nothing is staged or committed, so an edit
+    the agent left half-done stays in the worktree for the follow-up. The caller has run the seed check on `sha` and
+    the open-PR check. False when there is nothing to push (`sha` is the base: no empty branch is created) or the push
+    failed; bounded by git's timeout and never raises."""
+    try:
+        if sha == base:
+            return False
+        return (
+            _git(
+                "-C", str(path), "push", "--quiet", "origin", f"{sha}:refs/heads/{branch}"
+            ).returncode
+            == 0
+        )
+    except (JobFailed, OSError):  # a git timeout, or git itself missing
         return False
 
 

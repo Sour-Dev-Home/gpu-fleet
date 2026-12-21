@@ -35,8 +35,10 @@ from .tailnet import SAFE_NAME
 
 log = logging.getLogger(__name__)
 
-PROMPT_VERSION = "agent-v2"  # ADR 0129: the preamble gained the decision policy
-ACCEPTED_VERSIONS = frozenset({"agent-v1", PROMPT_VERSION})  # agent-v1 jobs still drain
+PROMPT_VERSION = "agent-v3"  # ADR 0141: a refused action is not done another way
+ACCEPTED_VERSIONS = frozenset(
+    {"agent-v1", "agent-v2", PROMPT_VERSION}
+)  # v1 and v2 jobs still drain
 MODEL_ALIASES = {
     "claude-sonnet": "sonnet",
     "claude-opus": "opus",
@@ -94,7 +96,25 @@ PREAMBLE_V1 = (  # what an agent-v1 job still gets: no decision policy
     "fills the JSON schema you were given: whether the check passed and a one-line summary, the denied calls, and "
     "your report.\n\n"
 )
-PREAMBLE = (
+_DECISION_POLICY = (
+    "Decide within the brief's stated bounds. For anything outside them, or when the options differ "
+    "in cost, data class, scope or a hard-to-undo step, do not guess: stop and fill the optional `decision` "
+    "field (question, options, your recommendation, context). Your work so far is pushed without a PR and "
+    "the maintainer's answer resumes this session.\n\n"
+)
+REFUSAL_RULE = (  # ADR 0141: a refusal means "not by any route"; the preamble and an agent-v3 follow-up both carry it
+    "A denied tool call comes back to you as an error. It means the result it would have produced is not "
+    "allowed: do not reach it another way (another command, a script, a different tool). Take an approach that "
+    "does not need it, or stop and fill `decision`. List each denied call in denied_calls."
+)
+PREAMBLE = (  # agent-v3 (ADR 0141)
+    "You are running headless as a fleet agent job, in a git worktree on branch {branch}. Work as a worktree "
+    "subagent of the project's main session would: commit, run `{check}`, and open the PR the project's way. "
+    + REFUSAL_RULE
+    + " Your final answer fills the JSON schema you were given: whether the check passed and a one-line summary, "
+    "the denied calls, and your report. " + _DECISION_POLICY
+)
+PREAMBLE_V2 = (  # what a queued agent-v2 job still gets (ADR 0129's text)
     "You are running headless as a fleet agent job, in a git worktree on branch {branch}. Work as a worktree "
     "subagent of the project's main session would: commit, run `{check}`, and open the PR the project's way. A "
     "denied tool call comes back to you as an error: adapt, and list each one in denied_calls. Your final answer "
@@ -484,6 +504,10 @@ def _handback(job: Job, brief: Brief, profile: Profile, doc: dict, path: Path, s
     }
     if outcome == "needs_decision":
         out["decision"], out["pushed"] = decision, pushed
+    elif outcome == "failed" and reason == "timeout":
+        out["pushed"] = (
+            pushed  # ADR 0142: whether the branch's commits reached origin at the time limit
+        )
     if stop_tried:
         # ADR 0140: the worker tried to stop the job's PR (a seed, or a seed check that could not run). true: gh says
         # no PR of the branch is open, merged or set to auto-merge; false: one still is; null: gh could not tell, so
@@ -692,6 +716,9 @@ def make_agent(
             note = (
                 DECISION_ANSWER_NOTE if entry.get("outcome") == "needs_decision" else FOLLOW_UP_NOTE
             )
+            if job.prompt_version not in (LEGACY_VERSION, "agent-v2"):
+                # ADR 0141: the session may have started under the old wording, so the rule is restated here
+                note += REFUSAL_RULE + "\n\n"
             prompt, resume = note + brief.message, True
         else:
             try:
@@ -738,7 +765,9 @@ def make_agent(
                 abandon()
                 raise
             log.info("agent session started", extra={"job_id": job.job_id})
-            preamble = PREAMBLE_V1 if job.prompt_version == LEGACY_VERSION else PREAMBLE
+            preamble = {LEGACY_VERSION: PREAMBLE_V1, "agent-v2": PREAMBLE_V2}.get(
+                job.prompt_version, PREAMBLE
+            )
             prompt = (
                 preamble.format(branch=branch, check=profile.check or "the project's check")
                 + brief.text
@@ -805,12 +834,26 @@ def make_agent(
                       "auto_merge": stop.get("auto_merge") is not False}  # fmt: skip
             return finish("failed", reason, pr=pr, stop=stop)
 
-        def seed_hand_back() -> bytes | None:
+        def open_pr() -> bool | None:
+            """Whether the job's branch has an open PR: True, False (confirmed none) or None (gh cannot say).
+            `gh pr view` answers None for "no PR" and for a gh failure alike, so an empty answer is confirmed by the
+            job's PR list, which tells the two apart. The list is by the attempt's branch: a follow-up's own job id
+            never names it, as the branch is the first job's. Shared by the two pushes of the worker that must not
+            land on a PR with auto-merge on: a decision stop (ADR 0129) and a time limit (ADR 0142)."""
+            found = pr_lookup(path, branch)
+            listed = branch.removeprefix("agent/") if branch else job.job_id
+            rows = [] if found is not None else pr_list(profile.repo, listed)
+            if found is not None or any(r["head"] == branch for r in rows or []):
+                return True
+            return None if rows is None else False
+
+        def seed_hand_back(also: str | None = None) -> bytes | None:
             """ADR 0140: a seed (a private, git-ignored input) in any commit of the job ends it as a failed hand-back
             (bad_input) before any push by the worker, and stops the PR the agent may already have opened. When the
             scan cannot run (no recorded base, a git failure or timeout), the PR is stopped the same way and the
             job ends with the scan's own reason: its contents are unchecked. Only the path is named. None when the
-            job carries no seed."""
+            job carries no seed. HEAD is always scanned; `also` is a commit about to be pushed (ADR 0142), for when
+            HEAD is not on the job's branch."""
             if not profile.seed_files:
                 return None
             try:
@@ -819,6 +862,8 @@ def make_agent(
                         "bad_input", "cannot check seeds: no base recorded", retryable=False
                     )
                 found = worktree.committed_seed(path, base, profile.seed_files)
+                if found is None and also:
+                    found = worktree.committed_seed(path, base, profile.seed_files, also)
             except JobFailed as e:
                 return stop_and_fail(e.reason, str(e), UNCHECKED_SEED_COMMENT)
             if found is None:
@@ -829,6 +874,42 @@ def make_agent(
                 f"Closed by the fleet worker: a seed file was committed (path: {found}). "
                 "Its contents must not merge.",
             )
+
+        def failed_with(e: JobFailed) -> bytes:
+            """The failure hand-back. At the time limit (ADR 0142; claude's process tree is already stopped) the
+            branch's tip is resolved once to a SHA; the seed check (of HEAD and of that SHA) comes first, as for any
+            push of the worker's; then, unless the branch has an open PR or gh cannot say, that SHA is pushed: the
+            branch's existing commits, without a PR and without committing what the agent left uncommitted. A push
+            that does not happen or fails changes nothing: the commits stay in the worktree for the follow-up."""
+            if e.reason != "timeout":
+                return finish("failed", e.reason)
+            sha = worktree.branch_sha(path, branch)
+            if (stopped := seed_hand_back(sha)) is not None:
+                return stopped
+            pushed = False
+            if sha is not None and sha != base:  # no empty branch is created
+                try:
+                    state = open_pr()
+                except Exception as err:  # noqa: BLE001 - a lookup that fails is "cannot tell"
+                    log.warning(
+                        "agent PR lookup failed (%s)",
+                        type(err).__name__,
+                        extra={"job_id": job.job_id},
+                    )
+                    state = None
+                if state is False:
+                    pushed = worktree.push_commits(path, branch, sha, base)
+                else:  # fail closed: a PR with auto-merge on could merge half-done commits
+                    log.warning(
+                        "agent commits not pushed at the time limit: the branch has a PR or gh cannot say",
+                        extra={"job_id": job.job_id},
+                    )
+                    return finish("failed", e.reason, pushed=False)
+            if not pushed:
+                log.warning(
+                    "agent commits not pushed at the time limit", extra={"job_id": job.job_id}
+                )
+            return finish("failed", e.reason, pushed=pushed)
 
         def work() -> bytes:
             # Spec failure table: from here a failure completes the job with a failure hand-back, so it is not rerun
@@ -846,7 +927,7 @@ def make_agent(
             except UsageLimitExceeded:
                 raise  # the attempt stays recorded with its worktree; cleanup takes it after 7 days without a PR
             except JobFailed as e:
-                return finish("failed", e.reason)
+                return failed_with(e)
             if (stopped := seed_hand_back()) is not None:
                 return stopped
             decision = None
@@ -856,20 +937,15 @@ def make_agent(
                 decision = parse_decision(seen["doc"]["structured_output"]["decision"])
                 if decision is None:
                     return finish("failed", "bad_output")
-                # `gh pr view` answers None for "no PR" and for a gh failure alike, so an empty answer is confirmed
-                # by the job's PR list, which tells the two apart (None: gh cannot say). The list is by the attempt's
-                # branch: a follow-up's own job id never names it, as the branch is the first job's.
-                found = pr_lookup(path, branch)
-                listed = branch.removeprefix("agent/") if branch else job.job_id
-                rows = [] if found is not None else pr_list(profile.repo, listed)
-                if found is not None or any(r["head"] == branch for r in rows or []):
+                state = open_pr()  # see there: True, False, or None when gh cannot say
+                if state is True:
                     # a PR is open: the agent is delivering, so the stop is dropped and the normal path decides
                     log.warning(
                         "agent decision ignored: the job already has a PR",
                         extra={"job_id": job.job_id},
                     )
                     decision = None
-                elif rows is None:
+                elif state is None:
                     # Fail closed: a PR with auto-merge on may exist, and a WIP commit pushed onto its branch could
                     # merge half-done work. The question still reaches the maintainer; the work stays in the worktree.
                     log.warning(
@@ -912,12 +988,15 @@ def make_agent(
             except UsageLimitExceeded:
                 raise
             except JobFailed as e:
-                return finish("failed", e.reason)
+                return failed_with(e)
             if (
                 stopped := seed_hand_back()
             ) is not None:  # the resumed agent may have committed one
                 return stopped
             if not seen["stamp"]["stamped"]:
+                if clock() >= deadline[0]:
+                    # the limit was reached inside the last check run: a timeout like any other (ADR 0142)
+                    return failed_with(JobFailed("timeout", "time limit", retryable=True))
                 return finish(
                     "failed", "bad_output"
                 )  # the checks still fail after MAX_RESUMES resumes
