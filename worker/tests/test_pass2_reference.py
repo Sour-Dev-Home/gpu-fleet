@@ -153,3 +153,35 @@ def test_the_cli_reports_a_broken_reference_as_a_code_not_a_traceback(tmp_path, 
     ]
     assert cli.main(args) == 1
     assert "manifest_unreadable:v1" in capsys.readouterr().err
+
+
+def test_a_rename_blocked_briefly_is_retried(tmp_path, monkeypatch):
+    _scene(tmp_path, "ch1-s001")
+    real = Path.rename
+    calls = []
+
+    def flaky(self, target):
+        calls.append(1)
+        if len(calls) <= 2:
+            raise PermissionError("held by the indexer")
+        return real(self, target)
+
+    monkeypatch.setattr(reference, "_sleep", lambda s: None, raising=False)
+    monkeypatch.setattr(Path, "rename", flaky)
+    assert reference.freeze(tmp_path, "ch1", ["ch1-s001"], "t") == "v1"
+    assert (tmp_path / "ch1/reference/v1/manifest.json").exists()
+    assert len(calls) == 3
+
+
+def test_a_rename_that_never_succeeds_is_a_coded_error_with_no_leftovers(tmp_path, monkeypatch):
+    _scene(tmp_path, "ch1-s001")
+
+    def blocked(self, target):
+        raise PermissionError("held")
+
+    monkeypatch.setattr(reference, "_sleep", lambda s: None, raising=False)
+    monkeypatch.setattr(Path, "rename", blocked)
+    with pytest.raises(reference.RefError, match="rename_failed:v1"):
+        reference.freeze(tmp_path, "ch1", ["ch1-s001"], "t")
+    assert not (tmp_path / "ch1/reference/.tmp-v1").exists()
+    assert reference.latest(tmp_path, "ch1") is None

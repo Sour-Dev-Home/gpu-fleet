@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import shutil
+import time
 from pathlib import Path
 
 VERSION = re.compile(r"v([1-9][0-9]{0,3})")
@@ -41,6 +42,23 @@ def _manifest(data: Path, chapter: str, version: str) -> dict:
     return m
 
 
+_sleep = time.sleep  # tests replace this so retries do not wait
+
+
+def _rename(tmp: Path, out: Path, version: str) -> None:
+    """Windows can briefly hold handles on just-written files (antivirus, indexer): retry the rename."""
+    delay = 0.05
+    for attempt in range(5):
+        try:
+            tmp.rename(out)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise RefError(f"rename_failed:{version}") from None
+            _sleep(delay)
+            delay *= 2
+
+
 def freeze(data: Path, chapter: str, scenes: list[str], now: str) -> str:
     if not scenes:
         raise RefError("no_scenes")
@@ -71,7 +89,7 @@ def freeze(data: Path, chapter: str, scenes: list[str], now: str) -> str:
             (tmp / f"{sid}.json").write_bytes(raw)
         manifest = {"version": version, "chapter": chapter, "frozen_at": now, "scenes": entry}
         (tmp / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
-        tmp.rename(out)  # fails if out exists: a version is never written twice
+        _rename(tmp, out, version)  # fails if out exists: a version is never written twice
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
