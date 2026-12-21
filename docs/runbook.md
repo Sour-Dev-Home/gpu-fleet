@@ -1633,8 +1633,23 @@ Sign in to Claude Code first. One chapter takes a few minutes and roughly 0.6 mi
 fleet-pass2 run --data <data> --chapter ch1 --table <table> --out <folder to try it in>   # then without --out
 ```
 - `--out` writes the scenes and the run log there and nothing under `<data>`. A scene made by hand is kept either way.
+  A run without `--scene` is refused until the reference gate passes, `--out` or not (see "Reference set").
 - Exit 3 means the usage limit was reached: run the same command later, and finished scenes are skipped.
 - The run log also holds `tokens` and `resolved_model` (what `sonnet` meant that day).
+
+### Reference set (ADR 0134)
+Every `fleet-pass2 run` without `--scene` (with or without `--out`) is refused until the reference gate passes. The
+gate also fails when the reference has a newer version than the latest score run. The steps, once per chapter:
+1. Approve the scenes in the scene editor with Use (they become hand-made).
+2. `fleet-pass2 reference freeze --data D:/fleet-footage --chapter ch1 --scene ch1-s001 --scene ch1-s002 ...`
+3. A draft run: `fleet-pass2 run ... --scene ch1-s001 ... --out <dir>` for the frozen scenes. Naming them with `--scene` is what lets the run draft scenes that are hand-made in
+   `--data`; nothing under `--data` is written.
+4. `fleet-pass2 reference score --data D:/fleet-footage --chapter ch1 --draft <dir>` (one Sonnet judge call per scene).
+5. **You** run `fleet-pass2 reference spot --data D:/fleet-footage --chapter ch1`. It reads the draft folder the run
+   scored, refuses a draft that changed since, prints scene text and asks y/n for each spot check, so never run it
+   through an agent.
+6. `fleet-pass2 reference gate --data D:/fleet-footage --chapter ch1` exits 0 when the latest run passed, every spot
+   check is answered and the judge agrees with you on at least 80%.
 
 ### The local writer (`--writer local`)
 **Where:** the laptop, or `colab2` (copy the chapter's inputs to `/tmp` and delete them after, ADR 0039). **Never the

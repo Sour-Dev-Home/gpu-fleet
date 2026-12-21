@@ -5,6 +5,13 @@ import pytest
 from fleet_worker.pass2 import bundle, cli, config
 
 
+@pytest.fixture(autouse=True)
+def _gate_passes(
+    monkeypatch,
+):  # these tests run whole chapters; the guard has its own tests (ADR 0134)
+    monkeypatch.setattr("fleet_worker.pass2.refscore.gate", lambda data, chapter: (True, "passed"))
+
+
 def write(path, doc):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc), encoding="utf-8")

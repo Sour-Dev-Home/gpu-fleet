@@ -9,11 +9,13 @@
   run --data DIR --chapter ID --table DIR [--scene ID ...] [--writer sonnet|local] [--out DIR]
       sonnet (default): Claude Code on the maintainer's subscription (ADR 0106); local: the model pass2/models.lock pins
   bible-score --draft FILE --gold FILE [--json]
+  reference freeze --data DIR --chapter ID --scene ID ...   (ADR 0134: copy hand-made pass2.json into a new reference version)
 Frames and derived text go only to the --ollama-url given (a loopback or private-network host unless
 --allow-remote-model), except that `run --writer sonnet` sends a scene's derived text to Anthropic (ADR 0106); never print model text to the console or a log."""
 
 import argparse
 import csv
+import hashlib
 import ipaddress
 import json
 import os
@@ -378,7 +380,124 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--draft", required=True, type=Path)
     s.add_argument("--gold", required=True, type=Path, help="the maintainer's confirmed bible.json")
     s.add_argument("--json", action="store_true", help="print the full result as JSON")
+    ref = sub.add_parser(
+        "reference", help="the reference set and its scorer (ADR 0134)"
+    ).add_subparsers(dest="reference", required=True)
+    rf = ref.add_parser(
+        "freeze", help="copy approved (hand-made) pass2.json files into a new reference version"
+    )
+    rf.add_argument("--data", required=True, type=Path)
+    rf.add_argument("--chapter", required=True)
+    rf.add_argument(
+        "--scene", action="append", required=True, help="a scene id such as ch1-s001 (repeatable)"
+    )
+    sc = ref.add_parser("score", help="judge a draft run against the latest reference version")
+    sc.add_argument("--data", required=True, type=Path)
+    sc.add_argument("--chapter", required=True)
+    sc.add_argument("--draft", required=True, type=Path, help="folder of <scene>/pass2.json drafts")
+    sp = ref.add_parser(
+        "spot",
+        help="answer the latest run's spot checks; prints scene text: run it yourself, never through an agent",
+    )
+    sp.add_argument("--data", required=True, type=Path)
+    sp.add_argument("--chapter", required=True)
+    g = ref.add_parser(
+        "gate", help="exit 0 only when the latest run passed and the judge is trusted"
+    )
+    g.add_argument("--data", required=True, type=Path)
+    g.add_argument("--chapter", required=True)
     return p
+
+
+def _spot(a, reference, refscore) -> int:
+    run = refscore.latest_run(a.data, a.chapter)
+    if run is None:
+        print("reference: no score run", file=sys.stderr)
+        return 1
+    todo = [(i, s) for i, s in enumerate(run.get("spot", [])) if s.get("agree") is None]
+    draft = Path(run["draft"]) if isinstance(run.get("draft"), str) else None
+    claims = sorted({s["scene"] for _, s in todo if s["kind"] == "claims"})
+    if claims and draft is None:
+        print("reference: no_draft_folder", file=sys.stderr)
+        return 1
+    for sid in claims:  # show the draft that was scored, never a newer one
+        try:
+            raw = (draft / sid / "pass2.json").read_bytes()
+        except OSError:
+            raw = b""
+        want = (run.get("scenes", {}).get(sid) or {}).get("draft_sha256")
+        if hashlib.sha256(raw).hexdigest() != want:
+            print(f"reference: draft_changed:{sid}", file=sys.stderr)
+            return 1
+    refs = reference.load(a.data, a.chapter, run.get("reference"))
+
+    def cue(doc: dict | None, cid: str) -> dict:
+        return next((e for e in (doc or {}).get("entries", []) if e.get("id") == cid), {})
+
+    for i, s in todo:
+        print(f"{s['scene']} {s['kind']} {s['id']} judge: {s['verdict']}")
+        r = cue(refs.get(s["scene"]), s["id"])
+        print(f"  reference brief: {r.get('brief')}\n  reference full: {r.get('full')}")
+        if s["kind"] == "claims":
+            d = cue(refscore._read(draft / s["scene"] / "pass2.json"), s["id"])
+            print(f"  draft brief: {d.get('brief')}\n  draft full: {d.get('full')}")
+        while (ans := input("Agree with the judge? [y/n] ").strip().lower()) not in ("y", "n"):
+            pass
+        refscore.answer_spot(a.data, a.chapter, run["run"], i, ans == "y")
+    print(f"reference: {len(todo)} spot checks answered")
+    return 0
+
+
+def _reference(a) -> int:
+    from datetime import UTC, datetime
+
+    from . import claude_writer, reference, refscore
+    from .config import load_config, read_rate, speech_cps
+
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        if a.reference == "freeze":
+            print(
+                f"reference: froze {reference.freeze(a.data, a.chapter, a.scene, now)} ({len(a.scene)} scenes)"
+            )
+            return 0
+        if a.reference == "score":
+            cfg = load_config(a.data)
+            r = refscore.score_run(
+                a.data,
+                a.chapter,
+                a.draft,
+                now,
+                speech_cps(read_rate(a.data), cfg),
+                cfg["gap_margin"],
+                n=int(cfg["script_run_words"]),
+            )
+            for sid, s in r["scenes"].items():
+                print(
+                    f"{sid} {s['status']} coverage={s['coverage']} false={s['false']} fit={s['fit']} "
+                    f"concise={s['concise']} timely={s['timely']} {'pass' if s['passed'] else 'FAIL'}"
+                )
+            print(
+                f"run {r['run']}: {'passed' if r['passed'] else 'not passed'}; "
+                f"{len(r['spot'])} spot checks to answer"
+            )
+            return 0
+        if a.reference == "gate":
+            ok, why = refscore.gate(a.data, a.chapter)
+            print(f"reference gate: {why}")
+            return 0 if ok else 1
+        if a.reference == "spot":
+            return _spot(a, reference, refscore)
+    except reference.RefError as e:
+        print(f"reference: {e}", file=sys.stderr)
+        return 1
+    except claude_writer.Limit:
+        print("reference: usage limit", file=sys.stderr)
+        return 3
+    except JobFailed as e:  # the reason code only, never the detail
+        print(f"reference: {e.reason}", file=sys.stderr)
+        return 1
+    return 2
 
 
 def _bible_score(a) -> int:
@@ -424,7 +543,18 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     if a.cmd == "bible-score":
         return _bible_score(a)
+    if a.cmd == "reference":
+        return _reference(a)
     if a.cmd == "run":
+        if (
+            not a.scene
+        ):  # a whole-chapter run, with or without --out, waits for the reference gate (ADR 0134)
+            from . import refscore
+
+            ok, why = refscore.gate(a.data, a.chapter)
+            if not ok:
+                print(f"reference gate: {why}", file=sys.stderr)
+                return 1
         return _run(a)
     if a.cmd == "bible" and a.seen:
         return _bible_seen(a)  # no local model, so no model lock read
@@ -507,8 +637,18 @@ def _run(a) -> int:
         seconds[0], ctx[0], used[0], used[1] = 0.0, 0, 0, ""
         version = runner.PROMPT
         path = out_root / name / "pass2.json"
-        # --out too: a run to try must not hold a model's version of a scene made by hand in --data
-        hand = next((p for p in (path, a.data / name / "pass2.json") if runner.hand_made(p)), None)
+        # --out without --scene: a run to try must not hold a model's version of a scene made by hand
+        # in --data. Naming the scene with --scene drafts it into --out (ADR 0134 amends ADR 0100 for
+        # that case only); a scene made by hand in --out itself, or in --data without --out, stays.
+        named_trial = bool(a.out and a.scene)
+        hand = next(
+            (
+                p
+                for p in (path, *(() if named_trial else (a.data / name / "pass2.json",)))
+                if runner.hand_made(p)
+            ),
+            None,
+        )
         if name not in ch.leftovers and hand is not None:
             # ADR 0100: the scene editor's file stays; no bundle, no call, no cache check
             out = runner.hand_outcome(name, hand)
