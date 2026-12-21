@@ -31,7 +31,7 @@ def env(tmp_path, monkeypatch):
 
 def make_runner(
     tmp_path, monkeypatch, mode="ok", clock=time.monotonic, pr_lookup=lambda wt, branch: PR, wall=None,
-    **profile
+    pr_stop=lambda wt, branch, message: None, **profile
 ):  # not `setup`: pytest reserves that name  # fmt: skip
     monkeypatch.setenv("FAKE_CLAUDE_MODE", mode)
     repo, base = make_repo(tmp_path)
@@ -39,7 +39,9 @@ def make_runner(
     extra = {"wall": wall} if wall else {}
     # no test asks the real gh: the job's PR list is empty unless a test says otherwise
     extra.setdefault("pr_list", lambda repo, job_id: [])
-    runner = make_agent(profiles, pr_lookup=pr_lookup, worker_name="laptop", clock=clock, **extra)
+    # nor the real gh stopping a PR (ADR 0140): a test of that passes its own `pr_stop`
+    runner = make_agent(profiles, pr_lookup=pr_lookup, pr_stop=pr_stop, worker_name="laptop", clock=clock,
+                        **extra)  # fmt: skip
     return runner, repo, base
 
 

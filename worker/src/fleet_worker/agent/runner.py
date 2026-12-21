@@ -42,6 +42,11 @@ MODEL_ALIASES = {
     "claude-opus": "opus",
 }  # `claude --model` takes the aliases
 HANDBACK_SCHEMA = "agent-handback-v1"
+# ADR 0140: the PR comment when the seed scan could not run; no path in it, as the scan never got to one
+UNCHECKED_SEED_COMMENT = (
+    "Closed by the fleet worker: the seed-file check could not run. Its contents must not merge until a person "
+    "checks the branch."
+)
 CHECK_SECONDS = 1800.0
 SETUP_FAULT_PAUSE_SECONDS = (
     600.0  # claude missing on this worker: stop leasing a while, the job goes elsewhere
@@ -435,7 +440,8 @@ def _settle_checks(
 
 def _handback(job: Job, brief: Brief, profile: Profile, doc: dict, path: Path, session: str, pr: dict | None,
               stamp: dict | None, worker: str, waited_seconds: float, outcome: str, reason: str | None,
-              decision: dict | None = None, pushed: bool = False, timing: dict | None = None) -> bytes:  # fmt: skip
+              decision: dict | None = None, pushed: bool = False, timing: dict | None = None,
+              stop_tried: bool = False, pr_stopped: bool | None = None) -> bytes:  # fmt: skip
     """The job's result. outcome "done", "needs_decision" (ADR 0129: the `decision` and whether the work was pushed
     are added, the reason is null), or "failed" with a reason code, a `[a-z_]` code and never text: a
     FAIL_REASONS name, or setup / not_delivered / check_failed (ADR 0119). A failure
@@ -476,6 +482,11 @@ def _handback(job: Job, brief: Brief, profile: Profile, doc: dict, path: Path, s
     }
     if outcome == "needs_decision":
         out["decision"], out["pushed"] = decision, pushed
+    if stop_tried:
+        # ADR 0140: the worker tried to stop the job's PR (a seed, or a seed check that could not run). true: gh says
+        # no PR of the branch is open, merged or set to auto-merge; false: one still is; null: gh could not tell, so
+        # one may be open. Only true is safe to trust.
+        out["pr_stopped"] = pr_stopped
     if timing is not None:
         out.update(
             timing
@@ -738,7 +749,7 @@ def make_agent(
         )  # an agent-v1 job has no decision to give (ADR 0129)
 
         def finish(outcome: str, reason: str | None, *, delivery: bool = False, decision: dict | None = None,
-                   pushed: bool = False, pr: dict | None = None) -> bytes:  # fmt: skip
+                   pushed: bool = False, pr: dict | None = None, stop: dict | None = None) -> bytes:  # fmt: skip
             # a decision opens no PR; a PR the worker just closed (a seed, ADR 0140) is the one to record
             pr = pr or (None if decision else pr_lookup(path, branch))
             if (
@@ -758,36 +769,54 @@ def make_agent(
                 "agent session ended", extra={"job_id": job.job_id, "status": reason or outcome}
             )
             return _handback(job, brief, profile, seen["doc"], path, session, pr, seen["stamp"], name, waited[0],
-                             outcome, reason, decision, pushed, timing())  # fmt: skip
+                             outcome, reason, decision, pushed, timing(), stop_tried=stop is not None,
+                             pr_stopped=stop.get("stopped") if stop else None)  # fmt: skip
+
+        def stop_and_fail(reason: str, detail: str, message: str) -> bytes:
+            """Stop the branch's PR, then end the job as a failed hand-back. The stop never raises, and its answer
+            is only believed when it says so: anything else is "could not tell" (pr_stopped null)."""
+            log.warning(
+                "agent seed check failed: %s: %s", reason, detail, extra={"job_id": job.job_id}
+            )
+            try:
+                stop = pr_stop(path, branch, message)
+            except Exception as e:  # noqa: BLE001 - never hides the failure
+                log.warning(
+                    "agent PR stop failed (%s)", type(e).__name__, extra={"job_id": job.job_id}
+                )
+                stop = None
+            if not isinstance(stop, dict) or stop.get("stopped") not in (True, False):
+                stop = {**(stop if isinstance(stop, dict) else {}), "stopped": None}
+            pr = None
+            if isinstance(stop.get("number"), int):
+                pr = {"number": stop["number"], "url": stop.get("url") or "",
+                      "auto_merge": stop.get("auto_merge") is not False}  # fmt: skip
+            return finish("failed", reason, pr=pr, stop=stop)
 
         def seed_hand_back() -> bytes | None:
             """ADR 0140: a seed (a private, git-ignored input) in any commit of the job ends it as a failed hand-back
-            (bad_input) before any push by the worker, and stops the PR the agent may already have opened. Any
-            failure of the scan itself ends it the same way, with its own reason. Only the path is named. None when
-            the job carries no seed."""
+            (bad_input) before any push by the worker, and stops the PR the agent may already have opened. When the
+            scan cannot run (no recorded base, a git failure or timeout), the PR is stopped the same way and the
+            job ends with the scan's own reason: its contents are unchecked. Only the path is named. None when the
+            job carries no seed."""
             if not profile.seed_files:
                 return None
-            closed = None
             try:
                 if not base:  # an entry from before the base was recorded
                     raise JobFailed(
                         "bad_input", "cannot check seeds: no base recorded", retryable=False
                     )
                 found = worktree.committed_seed(path, base, profile.seed_files)
-                if found is None:
-                    return None
-                message = (f"Closed by the fleet worker: a seed file was committed (path: {found}). "
-                           "Its contents must not merge.")  # fmt: skip
-                try:
-                    closed = pr_stop(path, branch, message)
-                except Exception as e:  # noqa: BLE001 - never hides the bad_input
-                    log.warning(
-                        "agent PR stop failed (%s)", type(e).__name__, extra={"job_id": job.job_id}
-                    )
-                raise JobFailed("bad_input", f"seed file committed: {found}", retryable=False)
             except JobFailed as e:
-                log.warning("agent seed check failed: %s", e, extra={"job_id": job.job_id})
-                return finish("failed", e.reason, pr=closed)
+                return stop_and_fail(e.reason, str(e), UNCHECKED_SEED_COMMENT)
+            if found is None:
+                return None
+            return stop_and_fail(
+                "bad_input",
+                f"seed file committed: {found}",
+                f"Closed by the fleet worker: a seed file was committed (path: {found}). "
+                "Its contents must not merge.",
+            )
 
         def work() -> bytes:
             # Spec failure table: from here a failure completes the job with a failure hand-back, so it is not rerun

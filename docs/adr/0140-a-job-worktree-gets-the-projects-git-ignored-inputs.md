@@ -31,8 +31,13 @@ the Metaphor mod's check needs two git-ignored files from the main checkout:
    "work so far" commit for a decision. A hit fails the job `bad_input` (not retried), as a failed hand-back, not a
    `/fail`. The worker pushes nothing. If the agent already opened a PR, the worker turns its auto-merge off and
    closes it with a comment naming the path (never contents), and the hand-back records the PR. These steps are
-   best effort: a `gh` failure is logged by type name and never hides the `bad_input`. A follow-up whose registry
-   entry has no recorded base cannot be scanned and fails `bad_input` the same way.
+   best effort: a `gh` failure is logged by type name and never hides the `bad_input`. A step's exit code proves
+   nothing, so the worker reads the branch's PRs again and reports what `gh` then says in the hand-back field
+   `pr_stopped`: `true` (no PR of the branch is open, merged or set to auto-merge), `false` (one still is) or `null`
+   (`gh` could not tell, so one may be open). Only `true` is safe to trust. A follow-up whose registry entry has no
+   recorded base cannot be scanned and fails `bad_input` the same way; a scan that cannot run (a git failure or
+   timeout) fails with its own reason, not retried. Both stop the PR too, with a comment that names no path: the
+   seed-file check could not run, and its contents must not merge until a person checks the branch.
 
 Separately, with no code change: the Metaphor session adds one line to its brief template, telling jobs to run
 `dotnet` through `scripts/heavy` from the start. Four direct runs in three jobs were refused by the memory gate
@@ -45,9 +50,12 @@ and repeated, each a wasted round-trip.
 - A machine without the files can no longer run that project's jobs until they exist. This is intended: it fails
   loudly instead of checking less.
 - **A residual the worker cannot close.** The agent pushes its own branch before the scan, so a seed it commits
-  can reach GitHub (as a branch, and as a closed PR's commits) before the worker looks. The scan stops the merge,
-  not the exposure. The project's CI must therefore also refuse a tracked file that matches `.gitignore`. For
-  Metaphor that is a change in the Metaphor repo, not here.
+  can reach GitHub (as a branch, and as a closed PR's commits) before the worker looks. The scan stops a merge that
+  has not happened yet, not the exposure: a PR the agent set to auto-merge can merge during the check-settling
+  resumes, before the final scan. The project's CI must therefore also refuse a tracked file that matches
+  `.gitignore`. For Metaphor that is a change in the Metaphor repo, not here.
+- **Recovery.** A worker commit that swept a seed in stays in the kept worktree, so follow-ups fail `bad_input`
+  until a person removes that commit.
 
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |
