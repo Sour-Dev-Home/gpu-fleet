@@ -856,7 +856,8 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
      needs the table). `--cues <dir>` serves a local folder of the mod's own cue sounds; never commit it.
    - The room plays a scene's draft, `pass2.json` or hand-made file; it no longer starts or edits drafts. Edits to
      `pass2.json`'s texts made in the room go to the corrections log; the room never writes the file.
-   - **Edit a movie scene by hand (ADR 0100):** **Edit in the scene editor** (the room) or **Edit by hand** (the
+   - **Edit a movie or in-engine scene by hand (ADR 0100, 0136):** the same for both kinds (an in-engine draft is
+     checked with the in-engine rules; its quiet-moment "Play span" plays the whole scene). **Edit in the scene editor** (the room) or **Edit by hand** (the
      queue's pass 2 card; a scene pass 2 could not write shows "Pass 2 could not write this scene.") opens
      `/scene/<id>/edit`. Start a draft from the model's answer, the failed answer (`pass2.failed.json`) or blank; it
      is `<scene>/pass2-draft.json`. **Save** keeps it; **Use as the scene's pass 2** writes a hand-made `pass2.json`

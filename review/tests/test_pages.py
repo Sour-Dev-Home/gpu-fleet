@@ -1514,9 +1514,8 @@ def test_the_editor_page_carries_the_mockups_parts(data, store):
         assert f"/static/{s}?v=" in html, s
 
 
-def test_the_editor_is_for_movie_scenes_only(client):
-    r = client.get("/scene/ch1-s002/edit")
-    assert r.status_code == 404 and "href='/scene/ch1-s002/listen'" in r.text
+def test_the_editor_is_for_movie_and_in_engine_scenes(client):
+    assert client.get("/scene/ch1-s002/edit").status_code == 200
     assert client.get("/scene/ch1-s001/edit").status_code == 200
     assert client.get("/scene/nope/edit").status_code == 404
 
@@ -1576,9 +1575,9 @@ def test_the_listening_room_links_a_movie_to_the_scene_editor(data, store):
     movie = pages.listen_page(_view(data, store, "ch1-s001"))
     assert "<li><a href='/scene/ch1-s001/edit'>Edit in the scene editor</a></li>" in movie
     assert "draft-create" not in movie and "Start a draft" not in movie
-    assert "/scene/ch1-s002/edit" not in pages.listen_page(_view(data, store)), (
-        "in-engine scenes have no editor"
-    )
+    assert "<a href='/scene/ch1-s002/edit'>Edit in the scene editor</a>" in pages.listen_page(
+        _view(data, store)
+    ), "ADR 0136: in-engine scenes have the editor too"
 
 
 def test_the_listening_room_links_no_editor_for_a_leftover_scene(data, store):

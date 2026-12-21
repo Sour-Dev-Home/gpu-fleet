@@ -1009,6 +1009,7 @@ def shotless_ids(entities: list[dict]) -> list[str]:
     ]
 
 
-def is_movie(kind: str) -> bool:
-    """The scene editor's one rule (ADR 0100): only a borders kind of movie has an editor; others get a 404."""
-    return kind == "movie"
+def has_editor(kind: str) -> bool:
+    """The scene editor's one rule (ADR 0100, amended by 0136): a scene of a kind pass 2 writes (movie, evt) has an
+    editor; a leftover gets a 404. The reference set (ADR 0134) may hold either, so either must be approvable."""
+    return kind in KIND_TYPES

@@ -71,15 +71,101 @@ def failed_file(room, c, over=None) -> dict:  # noqa: F811
     return doc
 
 
-def test_an_in_engine_scene_has_no_editor(make_client):  # noqa: F811
-    c = make_client()
-    r = c.get("/api/scene/ch1-s002/edit")
-    assert r.status_code == 404 and r.json()["detail"] == editor.NOT_MOVIE
-    assert (
-        c.post("/api/scene/ch1-s002/edit", json={"action": "start", "from": "blank"}).status_code
-        == 404
+EVT_URL = "/api/scene/ch1-s002/edit"
+
+
+def evt_texts(doc, over=None) -> list[dict]:
+    """Invented texts for an in-engine draft: importance on every type that proposes one (box and silent)."""
+    out = []
+    for e in doc["entries"]:
+        a = {"id": e["id"], "brief": "Gulls wheel over the pier.",
+             "full": "Gulls wheel low over the wooden pier at dusk."}  # fmt: skip
+        if e["type"] in pass2rules.PROPOSES:
+            a["importance"] = "detail"
+        out.append(a | (over or {}).get(e["id"], {}))
+    return out
+
+
+def evt_saved(c, over=None) -> dict:
+    r = c.post(EVT_URL, json={"action": "start", "from": "blank"})
+    assert r.status_code == 200, r.text
+    p = r.json()
+    r = c.post(
+        EVT_URL,
+        json={"action": "save", "base": p["draft_sha"], "entries": evt_texts(p["draft"], over)},
     )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_only_a_leftover_scene_has_no_editor(make_client):  # noqa: F811
+    c = make_client()
     assert c.get("/api/scene/nope/edit").status_code == 404
+    assert c.get(EVT_URL).status_code == 200 and c.get("/scene/ch1-s002/edit").status_code == 200
+
+
+def test_an_in_engine_draft_is_built_from_the_in_engine_skeleton(make_client, room):  # noqa: F811
+    c = make_client()
+    p = c.post(EVT_URL, json={"action": "start", "from": "blank"}).json()
+    d = p["draft"]
+    assert (d["kind"], d["producer"], d["started_from"]) == ("evt", "hand", "blank")
+    assert d["entries"][0]["type"] == "orientation"
+    assert {e["type"] for e in d["entries"]} <= {"orientation", "box", "silent", "choice"}
+    assert p["scene"]["kind"] == "evt"
+
+
+def test_in_engine_save_and_use_apply_the_in_engine_rules(make_client, room):  # noqa: F811
+    c = make_client()
+    three = "Gulls wheel over the pier. Boats rock in the swell. A bell rings far off."
+    p = evt_saved(
+        c, {"orientation": {"full": three}}
+    )  # a setup of three sentences: hard (ADR 0115)
+    r = c.post(EVT_URL, json={"action": "use", "base": p["draft_sha"]})
+    assert r.status_code == 400 and "setup" in r.json()["detail"]
+    assert not (room / "ch1-s002" / listen.MACHINE).exists()
+    # a movie's cue rule is not an in-engine rule: a one-word silent brief is no fragment here
+    (room / "ch1-s002" / listen.DRAFT).unlink()
+    c.post(EVT_URL, json={"action": "start", "from": "blank"})
+    d = json.loads((room / "ch1-s002" / listen.DRAFT).read_text(encoding="utf-8"))
+    quiet = {e["id"]: {"brief": "Gulls."} for e in d["entries"] if e["type"] == "silent"}
+    assert quiet, "the fixture scene has a quiet moment"
+    mv = saved(c, {"silent:1": {"brief": "Gulls."}})  # on a movie cue the same brief is a fragment
+    assert "fragment" in {x["code"] for x in mv["problems"]}
+    p = evt_saved_again(
+        c, room, {"orientation": {"full": "Gulls wheel low over the pier."}, **quiet}
+    )
+    assert c.post(EVT_URL, json={"action": "use", "base": p["draft_sha"]}).status_code == 200
+
+
+def evt_saved_again(c, room, over):  # noqa: F811
+    (room / "ch1-s002" / listen.DRAFT).unlink()
+    return evt_saved(c, over)
+
+
+def test_every_kind_the_reference_set_may_hold_can_be_used(make_client, room):  # noqa: F811
+    """The guard (ADR 0136): ADR 0134's reference set holds movie and in-engine scenes, so Use must write a hand-made
+    pass2.json for both, with the inputs record and the file it replaced kept."""
+    c = make_client()
+    assert set(pass2rules.KIND_TYPES) == {
+        "movie",
+        "evt",
+    }  # the kinds a pass 2 scene has: each has an editor
+    assert all(editor.has_editor(k) for k in pass2rules.KIND_TYPES)
+    for scene, kind, url in (("ch1-s001", "movie", URL), ("ch1-s002", "evt", EVT_URL)):
+        r = c.post(url, json={"action": "start", "from": "blank"})
+        assert r.status_code == 200, (kind, r.text)
+        d = r.json()["draft"]
+        answers = evt_texts(d)
+        if kind == "movie":
+            answers = texts(d)
+        r = c.post(url, json={"action": "save", "base": r.json()["draft_sha"], "entries": answers})
+        assert r.status_code == 200, (kind, r.text)
+        r = c.post(url, json={"action": "use", "base": r.json()["draft_sha"]})
+        assert r.status_code == 200, (kind, r.text)
+        doc, _ = listen.load_machine(room / scene)
+        assert (doc["producer"], doc["kind"]) == ("hand", kind)
+        assert doc["based_on"] and isinstance(doc["inputs_sha256"], str)
+        assert r.json()["in_use"] is True
 
 
 def test_start_blank_builds_the_skeleton_and_never_overwrites(make_client, room):  # noqa: F811
@@ -536,7 +622,9 @@ def test_a_review_verdict_saves_on_a_hand_made_pass2(make_client, room):  # noqa
 
 def test_one_predicate_says_which_scenes_the_editor_and_the_queue_serve():
     assert (
-        editor.is_movie("movie") and not editor.is_movie("evt") and not editor.is_movie("leftover")
+        editor.has_editor("movie")
+        and editor.has_editor("evt")
+        and not editor.has_editor("leftover")
     )
 
 
@@ -548,10 +636,10 @@ def test_the_page_the_api_and_the_queue_agree_on_which_scenes_have_an_editor(mak
         ),
         encoding="utf-8",
     )  # an in-engine scene with a failed file
-    assert c.get("/scene/ch1-s002/edit").status_code == 404
-    assert c.get("/api/scene/ch1-s002/edit").status_code == 404
+    assert c.get("/scene/ch1-s002/edit").status_code == 200
+    assert c.get("/api/scene/ch1-s002/edit").status_code == 200
     mine = [
         i for i in c.get("/api/queue").json() if i["scene"] == "ch1-s002" and i["panel"] == "pass2"
     ]
-    assert not any(i["editable"] or i["url"] == "/scene/ch1-s002/edit" for i in mine)
+    assert any(i["editable"] and i["url"] == "/scene/ch1-s002/edit" for i in mine)
     assert c.get("/scene/ch1-s001/edit").status_code == 200
