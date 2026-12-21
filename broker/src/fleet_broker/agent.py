@@ -823,6 +823,39 @@ def _read_inbox_handback(env: dict[str, str], job_id: str) -> dict | None:
     return doc if isinstance(doc, dict) else None
 
 
+def _num(x: object) -> float:
+    return float(x) if isinstance(x, int | float) and not isinstance(x, bool) else 0.0
+
+
+def timeline(a: argparse.Namespace, env: dict[str, str]) -> int:
+    """ADR 0139: print where a job's time went, from its hand-back in the inbox (no broker, no token). The timeline
+    holds seconds, counts and kind names only; each is printed as a number or a short name, nothing else is."""
+    doc = _read_inbox_handback(env, a.job_id)
+    if doc is None:
+        raise Refused(f"job {a.job_id} has no hand-back in the inbox")
+    t = doc.get("timeline")
+    if not isinstance(t, dict):
+        print("no timeline")
+        return 0
+    model, tools = _num(t.get("model_seconds")), _num(t.get("tool_seconds"))
+    whole = (model + tools) or 1.0
+    print(f"model {model:.1f} s ({model / whole:.0%}), tools {tools:.1f} s ({tools / whole:.0%})")
+    print("(model and tool time can overlap, so together they can exceed the job's elapsed time)")
+    by_kind = t.get("by_kind") if isinstance(t.get("by_kind"), dict) else {}
+    rows = [(str(k)[:100], v) for k, v in by_kind.items() if isinstance(v, dict)]
+    print("by kind:")
+    for k, v in sorted(rows, key=lambda r: -_num(r[1].get("seconds"))):
+        print(f"  {k:<20} {int(_num(v.get('calls'))):>4} calls  {_num(v.get('seconds')):>9.1f} s")
+    print("slowest:")
+    for s in t.get("slowest") if isinstance(t.get("slowest"), list) else []:
+        if isinstance(s, dict):
+            print(f"  {str(s.get('kind'))[:100]:<20} {_num(s.get('seconds')):>9.1f} s")
+    o = t.get("overhead") if isinstance(t.get("overhead"), dict) else {}
+    print(f"overhead: to first claude {_num(o.get('to_first_claude_seconds')):.1f} s, "
+          f"checks {_num(o.get('checks_seconds')):.1f} s")  # fmt: skip
+    return 0
+
+
 def watch(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
     """Print the job's progress every --interval seconds until its hand-back is in the inbox, then its outcome. Reads
     inbox files only: no broker, no token. Exit codes as `wait`: 0 done, 4 failed, 5 needs_decision; 1: an outcome it does not
@@ -1152,6 +1185,11 @@ def _parser() -> argparse.ArgumentParser:
         default=WATCH_TIMEOUT_MINUTES,
         help="give up after this many minutes (exit 3; default 24 h)",
     )
+    tl = sub.add_parser(
+        "timeline",
+        help="where a done job's time went: model, tools by kind, slowest calls (ADR 0139)",
+    )
+    tl.add_argument("job_id")
     f = sub.add_parser(
         "follow-up",
         help="send a note to the same session on the same worker; prints the new job id",
@@ -1206,6 +1244,8 @@ def main(
             return relay(a, env, sleep, clock)
         if a.command == "watch":
             return watch(a, env, sleep, clock)
+        if a.command == "timeline":
+            return timeline(a, env)
         return wait(a, env, sleep, clock)
     except Refused as e:
         print(f"fleet-agent: {e}", file=sys.stderr)
