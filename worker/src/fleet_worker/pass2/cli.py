@@ -637,8 +637,18 @@ def _run(a) -> int:
         seconds[0], ctx[0], used[0], used[1] = 0.0, 0, 0, ""
         version = runner.PROMPT
         path = out_root / name / "pass2.json"
-        # --out too: a run to try must not hold a model's version of a scene made by hand in --data
-        hand = next((p for p in (path, a.data / name / "pass2.json") if runner.hand_made(p)), None)
+        # --out without --scene: a run to try must not hold a model's version of a scene made by hand
+        # in --data. Naming the scene with --scene drafts it into --out (ADR 0134 amends ADR 0100 for
+        # that case only); a scene made by hand in --out itself, or in --data without --out, stays.
+        named_trial = bool(a.out and a.scene)
+        hand = next(
+            (
+                p
+                for p in (path, *(() if named_trial else (a.data / name / "pass2.json",)))
+                if runner.hand_made(p)
+            ),
+            None,
+        )
         if name not in ch.leftovers and hand is not None:
             # ADR 0100: the scene editor's file stays; no bundle, no call, no cache check
             out = runner.hand_outcome(name, hand)

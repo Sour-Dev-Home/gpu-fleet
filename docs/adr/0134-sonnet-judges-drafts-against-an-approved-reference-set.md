@@ -27,6 +27,9 @@ player hears. Design: `docs/superpowers/specs/2026-12-20-reference-set-and-score
 ## Consequences
 - Each scoring run sends up to six scenes' derived text (draft and reference) to Anthropic, on the subscription: six
   calls, no metered spend.
+- A trial run that names its scenes with `--scene` and writes to `--out` may draft a scene that is hand-made in
+  `--data` (the reference scenes are); this amends ADR 0100's skip for that case only. Without `--out`, or with
+  `--out` but no `--scene`, hand-made scenes are still skipped, and nothing is written under `--data`.
 - Changes to pass 1 or pass 2 get a number per scene; the learning log records them.
 - The maintainer's review time moves from every scene of every run to six approvals once, plus 12 spot checks a run.
 

@@ -95,6 +95,40 @@ def test_a_hand_made_pass2_is_skipped_and_logged_as_hand(tmp_path, run_env, caps
     assert "ch1-s002: hand made by hand" in capsys.readouterr().out
 
 
+def _hand_made_in_data(tmp_path):
+    path = tmp_path / "data" / "ch1-s002" / "pass2.json"
+    raw = json.dumps({"schema": "pass2-v2", "producer": "hand", "entries": []}).encode()
+    path.write_bytes(raw)
+    return path, raw
+
+
+def test_a_named_scene_run_to_out_drafts_a_scene_hand_made_in_data(tmp_path, run_env):
+    path, raw = _hand_made_in_data(tmp_path)
+    out = tmp_path / "trial"
+    assert cli.main([*_args(tmp_path), "--out", str(out)]) == 0
+    draft = json.loads((out / "ch1-s002" / "pass2.json").read_text("utf-8"))
+    assert run_env != [] and draft.get("producer") != "hand" and draft["entries"]
+    assert path.read_bytes() == raw  # ADR 0134 amends ADR 0100 here; --data is never touched
+
+
+def test_an_out_run_without_scene_still_skips_a_scene_hand_made_in_data(
+    tmp_path, run_env, monkeypatch
+):
+    path, raw = _hand_made_in_data(tmp_path)
+    monkeypatch.setattr("fleet_worker.pass2.refscore.gate", lambda data, chapter: (True, "ok"))
+    out = tmp_path / "trial"
+    args = [a for a in _args(tmp_path)[:-2]] + ["--out", str(out)]
+    assert cli.main(args) == 0
+    assert not (out / "ch1-s002" / "pass2.json").exists()
+    assert path.read_bytes() == raw
+
+
+def test_a_named_scene_run_without_out_never_overwrites_a_hand_made_scene(tmp_path, run_env):
+    path, raw = _hand_made_in_data(tmp_path)
+    assert cli.main(_args(tmp_path)) == 0
+    assert run_env == [] and path.read_bytes() == raw
+
+
 def _movie_file(path, briefs):
     entries = [{"id": "card", "type": "card", "brief": "A yard."}]
     for n, (at, after, brief) in enumerate(briefs, 1):

@@ -1642,7 +1642,8 @@ Every `fleet-pass2 run` without `--scene` (with or without `--out`) is refused u
 gate also fails when the reference has a newer version than the latest score run. The steps, once per chapter:
 1. Approve the scenes in the scene editor with Use (they become hand-made).
 2. `fleet-pass2 reference freeze --data D:/fleet-footage --chapter ch1 --scene ch1-s001 --scene ch1-s002 ...`
-3. A draft run: `fleet-pass2 run ... --scene ch1-s001 ... --out <dir>` for the frozen scenes.
+3. A draft run: `fleet-pass2 run ... --scene ch1-s001 ... --out <dir>` for the frozen scenes. Naming them with `--scene` is what lets the run draft scenes that are hand-made in
+   `--data`; nothing under `--data` is written.
 4. `fleet-pass2 reference score --data D:/fleet-footage --chapter ch1 --draft <dir>` (one Sonnet judge call per scene).
 5. **You** run `fleet-pass2 reference spot --data D:/fleet-footage --chapter ch1`. It reads the draft folder the run
    scored, refuses a draft that changed since, prints scene text and asks y/n for each spot check, so never run it
