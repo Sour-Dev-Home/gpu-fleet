@@ -9,6 +9,7 @@
   run --data DIR --chapter ID --table DIR [--scene ID ...] [--writer sonnet|local] [--out DIR]
       sonnet (default): Claude Code on the maintainer's subscription (ADR 0106); local: the model pass2/models.lock pins
   bible-score --draft FILE --gold FILE [--json]
+  reference freeze --data DIR --chapter ID --scene ID ...   (ADR 0134: copy hand-made pass2.json into a new reference version)
 Frames and derived text go only to the --ollama-url given (a loopback or private-network host unless
 --allow-remote-model), except that `run --writer sonnet` sends a scene's derived text to Anthropic (ADR 0106); never print model text to the console or a log."""
 
@@ -378,7 +379,36 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--draft", required=True, type=Path)
     s.add_argument("--gold", required=True, type=Path, help="the maintainer's confirmed bible.json")
     s.add_argument("--json", action="store_true", help="print the full result as JSON")
+    ref = sub.add_parser(
+        "reference", help="the reference set and its scorer (ADR 0134)"
+    ).add_subparsers(dest="reference", required=True)
+    rf = ref.add_parser(
+        "freeze", help="copy approved (hand-made) pass2.json files into a new reference version"
+    )
+    rf.add_argument("--data", required=True, type=Path)
+    rf.add_argument("--chapter", required=True)
+    rf.add_argument(
+        "--scene", action="append", required=True, help="a scene id such as ch1-s001 (repeatable)"
+    )
     return p
+
+
+def _reference(a) -> int:
+    from datetime import UTC, datetime
+
+    from . import reference
+
+    try:
+        if a.reference == "freeze":
+            now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            print(
+                f"reference: froze {reference.freeze(a.data, a.chapter, a.scene, now)} ({len(a.scene)} scenes)"
+            )
+            return 0
+    except reference.RefError as e:
+        print(f"reference: {e}", file=sys.stderr)
+        return 1
+    return 2
 
 
 def _bible_score(a) -> int:
@@ -424,6 +454,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     if a.cmd == "bible-score":
         return _bible_score(a)
+    if a.cmd == "reference":
+        return _reference(a)
     if a.cmd == "run":
         return _run(a)
     if a.cmd == "bible" and a.seen:

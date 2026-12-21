@@ -1,0 +1,92 @@
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+from fleet_worker.pass2 import reference
+
+
+def _scene(data: Path, sid: str, producer="hand", brief="A woman crosses the bridge at dusk."):
+    d = data / sid
+    d.mkdir(parents=True, exist_ok=True)
+    doc = {
+        "schema": "pass2-v2",
+        "scene": sid,
+        "kind": "movie",
+        "producer": producer,
+        "prompt_version": "pass2-v8",
+        "entries": [{"id": "silent:1", "type": "silent", "at": 1.0, "brief": brief, "full": brief}],
+        "checks": {"script": ["An invented line of dialogue for the test only."]},
+    }
+    (d / "pass2.json").write_text(json.dumps(doc), encoding="utf-8")
+    return doc
+
+
+def test_freeze_copies_hand_made_scenes_into_v1_with_a_manifest(tmp_path):
+    _scene(tmp_path, "ch1-s001")
+    _scene(tmp_path, "ch1-s002")
+    assert (
+        reference.freeze(tmp_path, "ch1", ["ch1-s001", "ch1-s002"], "2026-12-21T00:00:00Z") == "v1"
+    )
+    m = json.loads((tmp_path / "ch1/reference/v1/manifest.json").read_text(encoding="utf-8"))
+    raw = (tmp_path / "ch1/reference/v1/ch1-s001.json").read_bytes()
+    assert m["scenes"]["ch1-s001"] == {
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "prompt_version": "pass2-v8",
+    }
+    assert m["frozen_at"] == "2026-12-21T00:00:00Z"
+
+
+def test_freeze_refuses_a_model_made_scene(tmp_path):
+    _scene(tmp_path, "ch1-s001", producer=None)
+    with pytest.raises(reference.RefError, match="not_hand_made:ch1-s001"):
+        reference.freeze(tmp_path, "ch1", ["ch1-s001"], "t")
+    assert not (tmp_path / "ch1/reference").exists()
+
+
+def test_a_second_freeze_makes_v2_and_leaves_v1_untouched(tmp_path):
+    _scene(tmp_path, "ch1-s001")
+    reference.freeze(tmp_path, "ch1", ["ch1-s001"], "t1")
+    before = (tmp_path / "ch1/reference/v1/ch1-s001.json").read_bytes()
+    _scene(tmp_path, "ch1-s001", brief="A man waits by the gate in the rain.")
+    assert reference.freeze(tmp_path, "ch1", ["ch1-s001"], "t2") == "v2"
+    assert (tmp_path / "ch1/reference/v1/ch1-s001.json").read_bytes() == before
+
+
+def test_freezing_with_nothing_changed_is_refused(tmp_path):
+    _scene(tmp_path, "ch1-s001")
+    reference.freeze(tmp_path, "ch1", ["ch1-s001"], "t1")
+    with pytest.raises(reference.RefError, match="unchanged:v1"):
+        reference.freeze(tmp_path, "ch1", ["ch1-s001"], "t2")
+
+
+def test_load_refuses_a_reference_edited_after_freezing(tmp_path):
+    _scene(tmp_path, "ch1-s001")
+    reference.freeze(tmp_path, "ch1", ["ch1-s001"], "t")
+    p = tmp_path / "ch1/reference/v1/ch1-s001.json"
+    p.write_text(p.read_text(encoding="utf-8").replace("dusk", "dawn"), encoding="utf-8")
+    with pytest.raises(reference.RefError, match="reference_changed:ch1-s001"):
+        reference.load(tmp_path, "ch1")
+
+
+def test_freeze_cli_prints_the_version_only(tmp_path, capsys):
+    from fleet_worker.pass2 import cli
+
+    _scene(tmp_path, "ch1-s001")
+    assert (
+        cli.main(
+            [
+                "reference",
+                "freeze",
+                "--data",
+                str(tmp_path),
+                "--chapter",
+                "ch1",
+                "--scene",
+                "ch1-s001",
+            ]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "v1" in out and "bridge" not in out
