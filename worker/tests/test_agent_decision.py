@@ -339,6 +339,25 @@ def test_a_follow_ups_decision_is_ignored_when_the_first_jobs_branch_has_a_pr(en
     )  # no WIP commit on the PR's branch
 
 
+def test_a_follow_ups_decision_guard_looks_the_pr_up_by_the_first_jobs_branch(env, monkeypatch):
+    # the PR answers only to its branch by name; the search finds nothing (index lag), so only the named lookup
+    # can see it. Without the branch, the guard would push a WIP commit onto the PR's branch.
+    runner, base, remote = decision_runner(
+        env, monkeypatch, lambda wt, branch=None: None, prs=lambda repo, job_id: []
+    )
+    run(runner, brief_bytes(base), job_id="agent-q")
+    pushed = git("rev-parse", "agent/agent-q", cwd=remote)
+    runner = make_agent(
+        load_profiles(env / "profiles.json"),
+        pr_lookup=lambda wt, branch=None: PR if branch == "agent/agent-q" else None,
+        pr_list=lambda repo, job_id: [],
+        worker_name="laptop",
+    )
+    hb = run(runner, follow_up("agent-q", "go with exact"), job_id="agent-r")
+    assert hb["outcome"] != "needs_decision" and "decision" not in hb
+    assert git("rev-parse", "agent/agent-q", cwd=remote) == pushed
+
+
 def test_cleanup_keeps_a_decision_worktree_for_seven_days_like_a_failed_attempt(env, monkeypatch):
     runner, repo, base = make_runner(env, monkeypatch, mode="decision")
     with_remote(env, repo)
