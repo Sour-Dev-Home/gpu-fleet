@@ -25,7 +25,7 @@ from pathlib import Path
 from ..describe import _LIMIT, child_env
 from ..loop import JobFailed, Runner
 from ..protocol import Job
-from . import after, builds, progress, worktree
+from . import after, builds, jobmem, progress, worktree
 from .admission import Admission
 from .brief import AFTER_BASE, BadBrief, Brief, parse_brief
 from .github import gh_agent_prs, gh_pr
@@ -535,7 +535,8 @@ def make_agent(
         with running_lock:
             running[0] += 1
         try:
-            return _run(job, keepalive, fetch_input, send_progress, ctx)
+            with jobmem.bind(job.job_id):  # ADR 0137: its processes are tracked for admission
+                return _run(job, keepalive, fetch_input, send_progress, ctx)
         finally:
             with running_lock:
                 running[0] -= 1

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from ..proc import kill_tree
 from ..render.runner import _LIVE, _LIVE_LOCK, WAIT_SLICE_SECONDS, _contain
+from . import jobmem
 
 DRAIN_SECONDS = 10.0  # after a kill, how long to wait for pipes a grandchild may still hold
 
@@ -39,6 +40,8 @@ def run_to_file(
         proc = subprocess.Popen(list(cmd), cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=log_file,
                                 stderr=subprocess.STDOUT, **_group())  # fmt: skip
         _contain(proc, Path(cmd[0]).name)
+        # after _contain: the job's own Job Object nests in the worker's (ADR 0137)
+        jobmem.register(proc)
 
         def stop() -> None:
             if proc.poll() is None:
@@ -72,6 +75,8 @@ def run_command(
         text=True, encoding="utf-8", errors="replace", **_group(),
     )  # fmt: skip
     _contain(proc, Path(cmd[0]).name)
+    # after _contain: the job's own Job Object nests in the worker's (ADR 0137)
+    jobmem.register(proc)
 
     def stop() -> None:
         if proc.poll() is None:

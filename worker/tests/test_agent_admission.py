@@ -302,3 +302,54 @@ def test_a_bad_peak_step_is_refused(bad):
     }
     with pytest.raises(BadProfiles):
         load_profiles_from_bytes(json.dumps(raw).encode())
+
+
+# ---- ADR 0137: hold only the part of a peak that free memory does not show ----
+
+PEAK = NEED  # 4250: the laptop trial's per-job peak
+
+
+def with_in_use(measure, free_mb=16594):
+    """Two jobs running before their checks, each holding PEAK; `measure(job_id)` is the injected tree read."""
+    a = Admission(lambda: {"demo": profile()}, reserve_mb=4096, free=Free(free_mb), costs=COSTS,
+                  machine="box", in_use=measure)  # fmt: skip
+    for j in ("j1", "j2"):
+        a.begin(j)
+        a.set_peak(j, PEAK)
+    return a
+
+
+def test_the_01_00_07_case_is_admitted_when_the_trees_are_subtracted():
+    a = with_in_use(lambda job: 1600)
+    assert a.next_peak_mb() == 4250
+    assert a.admit() is True  # 16594 - 4096 - 2 * (4250 - 1600) = 7198 >= 4250
+
+
+def test_the_same_case_holds_when_the_trees_cannot_be_read(caplog):
+    caplog.set_level(logging.INFO)
+    assert with_in_use(lambda job: None).admit() is False  # 16594 - 4096 - 8500 = 3998 < 4250
+    assert "8500 MB peak, 0 MB already in use, 8500 MB held for 2 running jobs" in caplog.text
+
+
+def test_a_failing_read_holds_the_full_peak():
+    def boom(job):
+        raise OSError("no")
+
+    assert with_in_use(boom).admit() is False
+
+
+def test_an_in_use_above_the_peak_floors_the_hold_at_zero(caplog):
+    caplog.set_level(logging.INFO)
+    assert (
+        with_in_use(lambda job: 99999, free_mb=4096 + NEED - 1).admit() is False
+    )  # 1 MB short, none held
+    assert "0 MB held for 2 running jobs" in caplog.text
+    assert with_in_use(lambda job: 99999, free_mb=4096 + NEED).admit() is True
+
+
+def test_a_reached_job_is_not_measured():
+    asked = []
+    a = with_in_use(lambda job: asked.append(job) or 1600)
+    a.reached("j1")
+    a.admit()
+    assert asked == ["j2"]

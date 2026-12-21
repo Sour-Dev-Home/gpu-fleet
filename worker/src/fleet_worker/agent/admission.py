@@ -19,6 +19,7 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+from . import jobmem
 from .profile import Profile
 
 log = logging.getLogger(__name__)
@@ -149,6 +150,7 @@ class Admission:
         machine: str | None = None,
         total: Callable[[], int] = total_mb,
         clock: Callable[[], float] = time.monotonic,
+        in_use: Callable[[str], int | None] = jobmem.in_use,
     ) -> None:
         if max_jobs < 1:
             raise ValueError("max_jobs is at least 1")
@@ -159,7 +161,7 @@ class Admission:
         self.machine = machine or machine_name()
         self._machine = self.machine
         self._lock = threading.Lock()
-        self._total, self._clock = total, clock
+        self._total, self._clock, self._in_use = total, clock, in_use
         self._hold_since: float | None = None  # since when it has held with nothing running
         self._hold_warned = False
         self._peaks: dict[str, int] = {}  # job id -> its predicted peak
@@ -241,7 +243,13 @@ class Admission:
         need = self.next_peak_mb()
         ceiling = self.effective_max_jobs()
         with self._lock:
-            running, held = len(self._held), sum(self._held.values())
+            running, unreached = len(self._held), dict(self._held)
+        peak_sum = sum(unreached.values())
+        in_use_sum = 0
+        for job_id, peak in unreached.items():
+            if peak > 0:  # a reached job is already in free memory: nothing to measure
+                in_use_sum += self._subtracted(job_id, peak)
+        held = peak_sum - in_use_sum
         if running >= ceiling:
             self._say("ceiling", f"holding: {running} agent jobs running (ceiling {ceiling})")
             self._holding(False)
@@ -258,11 +266,21 @@ class Admission:
             return True
         self._say(
             "hold",
-            f"holding: {free} MB free, needs {need} MB ({self.reserve_mb} MB reserve, {held} MB held for "
-            f"{running} running jobs)",
+            f"holding: {free} MB free, needs {need} MB ({self.reserve_mb} MB reserve, {peak_sum} MB peak, "
+            f"{in_use_sum} MB already in use, {held} MB held for {running} running jobs)",
         )
         self._holding(running == 0, free, need)
         return False
+
+    def _subtracted(self, job_id: str, peak: int) -> int:
+        """How much of `peak` the job's processes already show in free memory (ADR 0137): their private resident
+        memory, at most the peak. Unreadable (None or an error): 0, so the full peak is held. An error makes
+        admission stricter, never looser."""
+        try:
+            used = self._in_use(job_id)
+        except Exception:  # noqa: BLE001 - any failure of the read holds the full peak
+            return 0
+        return 0 if used is None else min(peak, max(0, used))
 
     def _holding(self, idle: bool, free: int = 0, need: int = 0) -> None:
         """Track a hold with nothing running; after HOLD_WARN_SECONDS say so once, as a WARNING."""
