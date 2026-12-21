@@ -143,14 +143,31 @@ def test_a_reused_session_id_is_not_counted_under_a_second_job(proc_root):
 
 
 @LINUX
-def test_a_session_whose_leader_has_exited_is_still_counted(proc_root):
+def test_a_session_whose_leader_has_exited_is_not_counted_and_is_forgotten(proc_root):
+    # Without its leader nothing proves the members are the job's own: the job holds its full peak (stricter).
     fake_proc(proc_root, 100, 100, start=5, rss_mb=10)
     register_as("A", 100)
     (
         proc_root / "100" / "stat"
     ).unlink()  # the leader is gone; a member (pid 101) lives on in session 100
     fake_proc(proc_root, 101, 100, start=7, rss_mb=300)
-    assert jobmem.in_use("A") == 300
+    assert jobmem.in_use("A") == 0
+    fake_proc(
+        proc_root, 100, 100, start=5, rss_mb=10
+    )  # even an identical leader later cannot bring it back
+    assert jobmem.in_use("A") == 0
+
+
+@LINUX
+def test_a_reused_session_whose_new_leader_exited_is_not_credited_to_the_old_job(proc_root):
+    # Review NEW-1: A's session 100 empties, pid 100 is reused by a new session leader that exits, its child lives on.
+    fake_proc(proc_root, 100, 100, start=5, rss_mb=10)
+    register_as("A", 100)
+    (proc_root / "100" / "stat").unlink()
+    fake_proc(
+        proc_root, 101, 100, start=9, rss_mb=300
+    )  # the stranger's child, in a session numbered 100
+    assert jobmem.in_use("A") == 0
 
 
 @LINUX

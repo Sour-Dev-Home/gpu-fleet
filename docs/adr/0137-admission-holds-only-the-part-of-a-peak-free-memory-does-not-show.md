@@ -39,7 +39,11 @@ the worst measured moment left 9.4 GB spare.
      or dotnet has a dead parent (ADR 0133). Membership is tracked at launch instead.
      - **On Windows:** each job gets its own Job Object, nested in the worker's. Descendants join it whatever
        happens to their parent.
-     - **On Linux:** each launch already starts a new session, and the job records the session ids.
+     - **On Linux:** each launch already starts a new session. The job records each session id with its leader's
+       start time, and counts a session only while that leader is alive with the same start time. A pid number
+       reused by a later process then never matches. A session whose leader is gone is forgotten.
+   - Free memory is read before and after the job readings, and the lower value is used, so a process exiting
+     between the reads can't make admission looser.
    - Each process counts its private resident memory: `PrivateWorkingSetSize` on Windows, `RssAnon` on Linux.
      Shared pages are left out, so the same page is never subtracted twice.
    - The memory is read at each `admit()`. The module stays stdlib only, like the rest of `admission.py`.
@@ -58,7 +62,8 @@ the worst measured moment left 9.4 GB spare.
   would have been about 5,300 MB, and the check would have passed with about 3 GB to spare.
 - **Build servers count on Windows.** A detached build server (VBCSCompiler, an MSBuild node) stays in the job's Job
   Object, so its memory counts.
-  - On Linux, a process that starts its own session leaves the job's count. The rule then holds more than it needs,
+  - On Linux, a process that starts its own session leaves the job's count, and so do the processes a session's
+    leader leaves behind when it exits (such as build servers outliving `dotnet`). The rule then holds more than it needs,
     which is safe. It never holds less.
   - A child started in the instant before its parent joins the Job Object is missed the same way, on the safe side.
 - One more measurement on each poll: a process snapshot every 5 s while holding.

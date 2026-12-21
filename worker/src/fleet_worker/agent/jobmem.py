@@ -209,11 +209,11 @@ def _register_linux(job_id: str, proc: subprocess.Popen) -> None:
 
 
 def _read_linux_jobs(job_ids: list[str]) -> dict[str, int | None]:
-    """One scan of /proc for all the jobs. A session id counts only while the process with that pid, if there is
-    one, is the leader registered (same start time): a pid reused by a newer process, most likely another job's
-    launch, would otherwise be counted under two jobs. A session with no live process, or a stale one, is forgotten,
-    so a later reuse of its number cannot match. That is race-free: a session is registered after its leader has
-    exec'd, so it has a member from then on until it is truly empty."""
+    """One scan of /proc for all the jobs. A session id counts only while its registered leader is alive with the
+    same start time: a pid reused by a newer process, most likely another job's launch, would otherwise be counted
+    under two jobs. A session whose leader is gone or replaced is forgotten, so a later reuse of its number cannot
+    match; members a dead leader left behind are then held at the full peak (stricter, ADR 0137). Race-free: a
+    session is registered after its leader has exec'd, and `tracked` is snapshotted before the scan."""
     with _lock:
         tracked = {j: dict(e) for j in job_ids if isinstance(e := _jobs.get(j), dict)}
     wanted = {sid for sessions in tracked.values() for sid in sessions}
@@ -242,11 +242,12 @@ def _read_linux_jobs(job_ids: list[str]) -> dict[str, int | None]:
     for job_id, sessions in tracked.items():
         total = 0
         for sid, started in sessions.items():
-            stale = sid in leader_started and leader_started[sid] != started
-            if stale or sid not in members:
-                forget.append((job_id, sid, started))
-            if not stale:
+            # Only the registered leader, alive with the same start time, proves the members are this job's own;
+            # without it (exited, or its pid reused) the session is forgotten and its members held at full peak.
+            if leader_started.get(sid) == started:
                 total += members.get(sid, 0)
+            else:
+                forget.append((job_id, sid, started))
         out[job_id] = total // _MB
     with _lock:
         for job_id, sid, started in forget:
