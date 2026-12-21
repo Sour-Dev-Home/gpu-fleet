@@ -3,7 +3,8 @@
 Stop (0133): at the main session's stop, processes inside agent-* worktrees that no running subagent owns (decide_main).
 Claude Code does not act on the SubagentStop block below when a subagent hands back, which is why this exists.
 
-SubagentStop (0132): a subagent isolated in its own git worktree (.claude/worktrees/agent-<agent_id>) may not stop while a process started from that worktree is still running (a demo server, a watcher, a test run left in
+SubagentStop (0132): a subagent isolated in its own git worktree (.claude/worktrees/agent-<agent_id>) may not
+stop while a process started from that worktree is still running (a demo server, a watcher, a test run left in
 the background).
 
 On 2026-12-20 a `fleet-review demo` server a builder started for a screenshot was found still running 34 hours later,
@@ -163,9 +164,13 @@ def _lock_pid(wt: Path) -> int | None:
         line = (wt / ".git").read_text(encoding="utf-8").strip()
         if not line.startswith("gitdir:"):
             return None
-        lock = Path(line.split(":", 1)[1].strip()) / "locked"
+        # a relative gitdir (worktree.useRelativePaths) is relative to the worktree; joining keeps an absolute one
+        lock = (wt / line.split(":", 1)[1].strip()) / "locked"
         m = LOCK_PID.search(lock.read_text(encoding="utf-8")) if lock.is_file() else None
-    except OSError:
+    except (
+        OSError,
+        ValueError,
+    ):  # ValueError: a lock that is not UTF-8 fails this worktree, not the whole stop
         return None
     return int(m.group(1)) if m else None
 

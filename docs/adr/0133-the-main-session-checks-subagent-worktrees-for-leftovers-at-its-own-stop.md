@@ -1,6 +1,7 @@
 # 0133. The main session checks subagent worktrees for leftover processes at its own stop
 
-**Status:** Accepted (maintainer, 2026-12-20)
+**Status:** Proposed (the maintainer approved a main-session Stop check on 2026-12-20; the lock mechanism replaced the
+reviewed-out ancestry one after that)
 **Date:** 2026-12-20
 **Amends:** [0132](0132-a-subagent-may-not-leave-processes-running-from-its-worktree.md)
 
@@ -44,6 +45,9 @@ SubagentStop entry stays, at 0.6 s a stop, in case a later Claude Code acts on i
 - The lock stands in for ownership. It relies on Claude Code's lock format and on its dropping the lock when a
   subagent ends; if either changes, a running subagent can be flagged (seen as a block naming a builder's own tests)
   or a leak missed. The format is pinned by a test of the parser, not of Claude Code itself.
+- A lock pid counts as live only if its process is named `claude*`, which holds for the native Windows install used
+  here. An npm install (`node`) or a native Linux install (a versioned file name) would make every running subagent
+  look unowned; this hook is installed only on this Windows machine.
 - A tool that deliberately detaches a long job and expects it to outlive its subagent is flagged; the block's text
   lets the session say why one must keep running.
 - Only `agent-*` worktrees are checked, so a leak from the main session's own named worktrees is not. Those processes

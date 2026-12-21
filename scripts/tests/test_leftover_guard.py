@@ -223,6 +223,15 @@ def test_the_repo_s_subagent_worktrees_are_found_from_the_repo_a_subfolder_or_a_
         assert got == want, cwd
 
 
+def test_a_relative_gitdir_and_an_unreadable_lock_are_read_from_the_worktree(tmp_path, monkeypatch):
+    wt = make_worktree(tmp_path, "agent-rel", lock=f"claude agent agent-rel (pid {CLAUDE})\r\n")
+    (wt / ".git").write_text("gitdir: ../../../.git/worktrees/agent-rel\r\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path / ".claude")  # the hook's cwd must not matter
+    assert guard._lock_pid(wt) == CLAUDE
+    (tmp_path / ".git" / "worktrees" / "agent-rel" / "locked").write_bytes(b"\xff\xfe pid")
+    assert guard._lock_pid(wt) is None
+
+
 def test_outside_any_repo_there_are_no_subagent_worktrees(tmp_path):
     assert guard.agent_worktrees(str(tmp_path)) == []
 
