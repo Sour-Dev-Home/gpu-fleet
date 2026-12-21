@@ -240,13 +240,13 @@
       return [s.setting, people.join(", "), (s.actions || []).join(", ")].filter(Boolean).join("; ");
     });
   }
-  function noteOf(p) {
+  function noteOf(p, kind) {
     if (p.code === "name") return `names someone not shown yet: ${p.names.join(", ")}.`;
     if (p.code === "script-run") return `repeats ${p.run.length} or more script words: “${p.run.join(" ")}”.`;
     if (p.code === "brief-longer") return "brief longer than full.";
     if (p.code === "fragment") return "brief must be full sentences: each at least 4 words, ending with . ! or ?";
     if (p.code === "cue-sentences") return "brief is one or two short sentences: at most two.";
-    if (p.code === "setup") return "full is the setup only: at most two sentences. Move the rest to the recap.";
+    if (p.code === "setup") return "full is the setup only: at most two sentences." + (kind === "evt" ? "" : " Move the rest to the recap.");  // an in-engine scene has no recap
     if (p.code === "scaffold") return `${p.field} holds scaffolding: an id, a key or a placeholder.`;
     if (p.code === "empty") return `${p.field} is empty.`;
     if (p.code === "importance") return "needs an importance: essential or detail.";

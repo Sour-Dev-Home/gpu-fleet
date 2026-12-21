@@ -123,8 +123,17 @@ def test_in_engine_save_and_use_apply_the_in_engine_rules(make_client, room):  #
     r = c.post(EVT_URL, json={"action": "use", "base": p["draft_sha"]})
     assert r.status_code == 400 and "setup" in r.json()["detail"]
     assert not (room / "ch1-s002" / listen.MACHINE).exists()
-    # a movie's cue rule is not an in-engine rule: a one-word box brief is no fragment here
-    p = evt_saved_again(c, room, {"orientation": {"full": "Gulls wheel low over the pier."}})
+    # a movie's cue rule is not an in-engine rule: a one-word silent brief is no fragment here
+    (room / "ch1-s002" / listen.DRAFT).unlink()
+    c.post(EVT_URL, json={"action": "start", "from": "blank"})
+    d = json.loads((room / "ch1-s002" / listen.DRAFT).read_text(encoding="utf-8"))
+    quiet = {e["id"]: {"brief": "Gulls."} for e in d["entries"] if e["type"] == "silent"}
+    assert quiet, "the fixture scene has a quiet moment"
+    mv = saved(c, {"silent:1": {"brief": "Gulls."}})  # on a movie cue the same brief is a fragment
+    assert "fragment" in {x["code"] for x in mv["problems"]}
+    p = evt_saved_again(
+        c, room, {"orientation": {"full": "Gulls wheel low over the pier."}, **quiet}
+    )
     assert c.post(EVT_URL, json={"action": "use", "base": p["draft_sha"]}).status_code == 200
 
 

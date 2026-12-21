@@ -168,7 +168,7 @@
   function notes(li, probs) {
     const seen = new Set(), out = [];
     for (const p of probs) {
-      const text = E.noteOf(p);
+      const text = E.noteOf(p, data.draft.kind);
       if (!text || seen.has(text)) continue;
       seen.add(text);
       const n = el("p", "note conflict");

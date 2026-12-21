@@ -1860,6 +1860,16 @@ test("editor: a script run names the copied words; a guarded name names who", ()
   assert.equal(EP.noteOf({ code: "empty", field: "full" }), "full is empty.");
   assert.equal(EP.noteOf({ code: "importance", field: "importance" }), "needs an importance: essential or detail.");
   assert.equal(EP.noteOf({ code: "cap", field: "brief" }), null);
+  // ADR 0136: a movie's setup note points to the recap; an in-engine scene has no recap
+  const setup = { code: "setup", field: "full" };
+  assert.equal(EP.noteOf(setup, "movie"), "full is the setup only: at most two sentences. Move the rest to the recap.");
+  assert.equal(EP.noteOf(setup, "evt"), "full is the setup only: at most two sentences.");
+  assert.equal(EP.noteOf(setup), "full is the setup only: at most two sentences. Move the rest to the recap.");
+});
+
+test("the editor's span for an in-engine quiet moment with no time is the whole scene (ADR 0136)", () => {
+  assert.deepStrictEqual(plain(EP.spanOf({ type: "silent", room: 2 }, undefined, 60)), [0, 60]);
+  assert.deepStrictEqual(plain(EP.spanOf({ type: "silent", at: 4, gap: 2, room: 2 }, undefined, 60)), [4, 6]);
 });
 
 test("editor: a draft's answer, and problems by entry", () => {
