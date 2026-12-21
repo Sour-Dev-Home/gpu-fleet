@@ -52,6 +52,14 @@ if mode == "usage-limit":
     print(json.dumps({"type": "result", "subtype": "success", "is_error": True,
                       "result": "Claude AI usage limit reached", "session_id": session}))  # fmt: skip
     sys.exit(1)
+if os.environ.get(
+    "FAKE_CLAUDE_TRANSCRIPT"
+):  # ADR 0139: a hand-made session log, timestamps and all
+    folder = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / "some-encoded-cwd"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{session}.jsonl").write_text(
+        Path(os.environ["FAKE_CLAUDE_TRANSCRIPT"]).read_text(encoding="utf-8"), encoding="utf-8"
+    )
 if mode == "slow":
     # a transcript the way Claude Code keeps one, with a secret in a tool input, then a pause for the progress reports
     folder = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / "some-encoded-cwd"

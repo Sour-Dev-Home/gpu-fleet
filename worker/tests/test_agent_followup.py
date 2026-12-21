@@ -175,6 +175,7 @@ def test_cleanup_carries_on_past_a_worktree_it_cannot_remove(env, monkeypatch, c
         return real(repo_path, path)
 
     monkeypatch.setattr(worktree, "remove", stuck)
+    caplog.clear()  # the runs above warn of their missing session logs (ADR 0139): only cleanup's warnings count
     with caplog.at_level(logging.INFO):
         removed = worktree.cleanup(reg, lambda path, number: "MERGED")
     assert removed == ["agent-y"] and (env / "wt" / "agent-x").is_dir()
