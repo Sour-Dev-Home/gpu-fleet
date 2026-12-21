@@ -25,7 +25,7 @@ from pathlib import Path
 from ..describe import _LIMIT, child_env
 from ..loop import JobFailed, Runner
 from ..protocol import Job
-from . import after, builds, jobmem, progress, worktree
+from . import after, builds, jobmem, progress, timeline, worktree
 from .admission import Admission
 from .brief import AFTER_BASE, BadBrief, Brief, parse_brief
 from .github import gh_agent_prs, gh_pr
@@ -409,9 +409,11 @@ def _settle_checks(
     known, so a failure part-way still hands back what happened; stamped is False when the checks still fail."""
 
     def checked() -> tuple[bool, str]:
+        began = clock()
         try:
             return run_checks(profile, path, _left(deadline[0], clock))
         finally:
+            seen["checks_seconds"] = seen.get("checks_seconds", 0.0) + (clock() - began)  # ADR 0139
             if on_checked is not None:
                 on_checked()  # also when they could not run: nothing more of them is coming
 
@@ -750,14 +752,23 @@ def make_agent(
             log.info(
                 "agent session ended", extra={"job_id": job.job_id, "status": reason or outcome}
             )
+            # ADR 0139: where the time went; the overhead is this worker's clock, the rest is read from the session log
+            overhead = {"to_first_claude_seconds": seen.get("first_claude", 0.0),
+                        "checks_seconds": seen.get("checks_seconds", 0.0)}  # fmt: skip
             return _handback(job, brief, profile, seen["doc"], path, session, pr, seen["stamp"], name, waited[0],
-                             outcome, reason, decision, pushed, timing())  # fmt: skip
+                             outcome, reason, decision, pushed,
+                             {**timing(), "timeline": timeline.build_timeline(profile.claude_config_dir, session,
+                                                                              overhead, job.job_id,
+                                                                              wall_started)})  # fmt: skip
 
         def work() -> bytes:
             # Spec failure table: from here a failure completes the job with a failure hand-back, so it is not rerun
             # on a new branch (each able to open a PR) and a follow-up can resume the session. Two exceptions fail it
             # instead: claude never started (nothing to keep), and the usage limit past its wait (capacity).
             try:
+                seen["first_claude"] = (
+                    clock() - job_started
+                )  # ADR 0139: the lease to claude's start
                 seen["doc"] = _claude(profile, job.model, session, path, prompt, deadline, clock, resume,
                                       waited=waited)  # fmt: skip
             except ClaudeNotStarted:

@@ -970,3 +970,38 @@ def test_watch_on_an_unanswered_decision_still_stops_there(tmp_path, env, capsys
         {"job_id": first, "outcome": "needs_decision", "decision": {"question": "q"}},
     )
     assert agent.main(["watch", first], env, sleep=lambda s: None) == agent.EXIT_DECISION
+
+
+# --- ADR 0139: where a job's time went ---
+
+TIMELINE = {
+    "model_seconds": 600.0, "tool_seconds": 400.0,
+    "by_kind": {"build": {"calls": 3, "seconds": 300.0}, "Read": {"calls": 40, "seconds": 20.0}},
+    "slowest": [{"kind": "build", "seconds": 120.0}, {"kind": "check", "seconds": 90.5}],
+    "overhead": {"to_first_claude_seconds": 12.0, "checks_seconds": 50.0},
+}  # fmt: skip
+
+
+def test_timeline_prints_model_against_tool_kinds_slowest_and_overhead(tmp_path, env, capsys):
+    handback(tmp_path, "agent-1", {"outcome": "done", "timeline": TIMELINE})
+    assert agent.main(["timeline", "agent-1"], env) == 0
+    out = capsys.readouterr().out
+    assert "model 600.0 s (60%)" in out and "tools 400.0 s (40%)" in out
+    assert "can overlap" in out  # model and tool spans may overlap, so the shares are of their sum
+    assert out.index("build") < out.index("Read")  # by_kind, biggest first
+    assert "3 calls" in out and "300.0 s" in out
+    assert "slowest" in out and "check" in out and "90.5 s" in out
+    assert "to first claude 12.0 s" in out and "checks 50.0 s" in out
+
+
+def test_timeline_says_so_when_the_hand_back_has_none(tmp_path, env, capsys):
+    handback(tmp_path, "agent-1", {"outcome": "done", "timeline": None})
+    handback(tmp_path, "agent-2", {"outcome": "done"})
+    for jid in ("agent-1", "agent-2"):
+        assert agent.main(["timeline", jid], env) == 0
+        assert "no timeline" in capsys.readouterr().out
+
+
+def test_timeline_without_a_hand_back_is_refused(tmp_path, env, capsys):
+    assert agent.main(["timeline", "agent-9"], env) == 1
+    assert "no hand-back" in capsys.readouterr().err
