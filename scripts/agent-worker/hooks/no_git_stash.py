@@ -19,7 +19,7 @@ OPTION_WITH_VALUE = {"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--e
 ENV_ASSIGN = re.compile(r"[A-Za-z_]\w*\+?=")  # FOO=1
 PS_ASSIGN = re.compile(r"(?:\[[\w.]+\])*\$[\w:.]+\+?=(.*)", re.DOTALL)  # [string]$s=x, $env:A=x
 PS_VARIABLE = re.compile(r"(?:\[[\w.]+\])*\$[\w:.]+")  # `$s` of `$s = x`
-REDIRECT = re.compile(r"\d*[<>]|&>")
+REDIRECT = re.compile(r"(?:\d*|\*)[<>]|&>")
 HEREDOC = re.compile(
     r"<<-?[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z_]\w*))"
 )  # the body is text, quoted tag or not (a `$(...)` in an unquoted body is not looked at); a letter, so not 1<<2
@@ -111,9 +111,16 @@ def writes_stash(text: str, tool: str = "") -> bool:
             stack.append(("dq", words, word))
         elif c == "$" and text.startswith("(", i):
             i += 1
+            word.append("")  # its output is (part of) a word here: `-C $(pwd)`
             stack.append(("sub", [], []))
+        elif c == "$" and text.startswith("{", i):  # ${VAR}: its braces end no command
+            end = text.find("}", i)
+            end = n if end < 0 else end + 1
+            word.append(text[i - 1 : end])
+            i = end
         elif c == "`":  # Bash backtick: opens a command, or closes the one that is open
             if kind != "bt":
+                word.append("")
                 stack.append(("bt", [], []))
             elif close(words, word):
                 return True
@@ -183,7 +190,11 @@ def main() -> None:
     command = tool_input["command"]
     if not isinstance(command, str):
         return deny("hook could not read the tool call (command is not a string)")
-    if not writes_stash(command, str(payload.get("tool_name"))):
+    try:
+        hit = writes_stash(command, str(payload.get("tool_name")))
+    except Exception as e:  # noqa: BLE001 - a crash here could let the call through
+        return deny(f"hook could not read the command ({type(e).__name__})")
+    if not hit:
         return  # nothing that writes the stash
     deny(
         "git stash push/save/pop/clear/create/store and bare git stash are blocked (shared stash stack). Set work "

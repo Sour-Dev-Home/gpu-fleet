@@ -2,6 +2,7 @@
 from their data files, and the setup script that registers them in a project's Claude config folder."""
 
 import importlib.util
+import io
 import json
 import shutil
 import subprocess
@@ -134,8 +135,19 @@ def load_hook(name: str):
         "(" * 100000,
         "`" * 100000,
         "$(" * 100000,
+        "${" * 100000,
     ],
-    ids=["assign", "dash-c", "git-dir", "newlines", "dquote", "paren", "backtick", "subst"],
+    ids=[
+        "assign",
+        "dash-c",
+        "git-dir",
+        "newlines",
+        "dquote",
+        "paren",
+        "backtick",
+        "subst",
+        "brace",
+    ],
 )
 @pytest.mark.parametrize("tool", ["Bash", "PowerShell", ""])
 def test_the_stash_scanner_takes_under_a_second_on_a_hostile_command(command, tool):
@@ -143,6 +155,21 @@ def test_the_stash_scanner_takes_under_a_second_on_a_hostile_command(command, to
     start = time.perf_counter()
     scan(command, tool)
     assert time.perf_counter() - start < 1
+
+
+def test_a_bug_in_the_scanner_denies_the_call(monkeypatch, capsys):
+    hook = load_hook("no_git_stash.py")
+
+    def broken(text, tool):
+        raise IndexError("scanner bug")
+
+    monkeypatch.setattr(hook, "writes_stash", broken)
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"tool_input": {"command": "ls"}}'))
+    hook.main()
+    out = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
+    assert (
+        out["permissionDecision"] == "deny" and "could not read" in out["permissionDecisionReason"]
+    )
 
 
 def setup(config_dir: Path, deny: tuple[str, ...], python: str) -> dict:

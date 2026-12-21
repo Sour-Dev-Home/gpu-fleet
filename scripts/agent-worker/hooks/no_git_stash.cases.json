@@ -72,6 +72,16 @@
   ["deny", "ls # it's fine\ngit stash pop"],
   ["allow", "ls # then git stash; git stash pop"],
   ["deny", "echo a#b; git stash"],
+  ["deny", "git -C ${REPO} stash"],
+  ["deny", "git -C $(pwd) stash pop"],
+  ["deny", "git -C $(git rev-parse --show-toplevel) stash"],
+  ["deny", "git -C `pwd` stash", "Bash"],
+  ["deny", "echo ${#a[@]}; git stash", "Bash"],
+  ["allow", "git -C ${REPO} stash list"],
+  ["deny", "git stash *> $null", "PowerShell"],
+  ["deny", "while git stash; do ls; done"],
+  ["allow", "git commit -m \"$(cat <<'EOF'\nit's why\ngit stash pop is blocked\nEOF\n)\"", "Bash"],
+  ["deny", "git commit -m \"$(cat <<'EOF'\nx\nEOF\n)\" && git stash", "Bash"],
   ["deny", "cat <<EOF\nit's\nEOF\ngit stash", "Bash"],
   ["allow", "gh pr create --body-file - <<EOF\nit's\ngit stash pop\nEOF", "Bash"]
 ]
