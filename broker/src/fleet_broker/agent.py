@@ -3,8 +3,10 @@
     fleet-agent submit BRIEF --profile P --base COMMIT [--model claude-sonnet] [--requires NAME ...] [--serial-group G]
                        [--after JOB_ID ...]   (ADR 0130: start once those jobs are done and merged; --base "after")
     fleet-agent wait JOB_ID [--interval SECONDS] [--timeout MINUTES]   (exit 4: failed, 5: needs a decision)
-    fleet-agent watch JOB_ID [--interval SECONDS] [--timeout MINUTES]  (inbox files only, no token; same exits)
-    fleet-agent follow-up JOB_ID MESSAGE   (also how a needs_decision job is answered)
+    fleet-agent watch JOB_ID [--interval SECONDS] [--timeout MINUTES]  (inbox files only, no token; same exits;
+        an answered decision is followed to its follow-up job)
+    fleet-agent follow-up JOB_ID MESSAGE   (also how a needs_decision job is answered; the answer runs as a new job,
+        which `list` links: "-> id" on the original, "<- id" on the follow-up)
     fleet-agent list [--limit N] [--offline] [--json]   (the outbox's jobs, newest first; never prints text)
     fleet-agent relay --profile P [--profile Q ...] [--max-jobs 10] [--hours 12]   (ADR 0128: serves FLEET_AGENT_QUEUE)
 
@@ -737,6 +739,7 @@ _COLUMNS = (
     "worker",
     "elapsed",
     "progress",
+    "follow-up",
 )
 
 
@@ -819,18 +822,26 @@ def watch(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
     if not _FILE_ID.fullmatch(a.job_id):
         raise ValueError("the job id is a file name: letters, digits, . _ -")
     deadline = clock() + a.timeout * 60 if a.timeout else None
+    job_id, seen = a.job_id, {a.job_id}
     while True:
-        doc = _read_inbox_handback(env, a.job_id)
+        doc = _read_inbox_handback(env, job_id)
         if doc is not None:
-            return _print_outcome(a.job_id, doc)
-        p = read_progress(env, a.job_id)
+            nxt = _follow_ups(env).get(job_id) if doc.get("outcome") == "needs_decision" else None
+            if nxt is not None and nxt not in seen:
+                # the decision was answered: the answer runs as a job of its own, so watch that one
+                print(f"{job_id}: decision answered; watching its follow-up {nxt}", flush=True)
+                job_id = nxt
+                seen.add(nxt)
+                continue
+            return _print_outcome(job_id, doc)
+        p = read_progress(env, job_id)
         print(
-            f"{a.job_id}: " + (_progress_text(p, long=True) if p else "no progress report yet"),
+            f"{job_id}: " + (_progress_text(p, long=True) if p else "no progress report yet"),
             flush=True,
         )
         if deadline is not None and clock() >= deadline:
             print(
-                f"fleet-agent: job {a.job_id} has no hand-back after {a.timeout:g} minutes; "
+                f"fleet-agent: job {job_id} has no hand-back after {a.timeout:g} minutes; "
                 "`fleet-agent wait` shows a dead or cancelled job",
                 file=sys.stderr,
             )
@@ -870,6 +881,25 @@ def _brief_after(brief: dict) -> list[str]:
     return [a for a in after[:MAX_AFTER] if isinstance(a, str) and _JOB_ID.fullmatch(a)]
 
 
+def _follow_ups(env: dict[str, str]) -> dict[str, str]:
+    """Each job id that has been followed up -> its newest follow-up's job id, from the outbox briefs. A follow-up is
+    a job of its own (its own id, progress and hand-back), so without this a job that stopped for a decision shows
+    that stop forever."""
+    outbox = folder(env, "FLEET_AGENT_OUTBOX", "outbox")
+    newest: dict[str, tuple[float, str]] = {}
+    for p in outbox.glob("*.json") if outbox.is_dir() else []:
+        if not re.fullmatch(r"[0-9a-f]{64}", p.stem):
+            continue
+        of = _pick((_read_brief_doc(p) or {}).get("follow_up_of"), _JOB_ID)
+        try:
+            mtime = p.stat().st_mtime
+        except OSError:
+            continue
+        if of is not None and (of not in newest or mtime > newest[of][0]):
+            newest[of] = (mtime, job_id_for(p.stem))
+    return {of: jid for of, (_, jid) in newest.items()}
+
+
 def _read_brief_doc(path: Path) -> dict | None:
     try:
         brief = json.loads(_read_small(path))
@@ -893,7 +923,11 @@ def _elapsed_text(seconds: object) -> str | None:
 
 
 def _list_row(
-    env: dict[str, str], path: Path, state: dict | None, states: dict | None = None
+    env: dict[str, str],
+    path: Path,
+    state: dict | None,
+    states: dict | None = None,
+    follow_ups: dict[str, str] | None = None,
 ) -> dict:
     sha = path.stem
     job_id = job_id_for(sha)
@@ -915,6 +949,8 @@ def _list_row(
         "state": None if state is None else (state.get("state") if state.get("state") in _STATES else "?"),
         "handback": None, "outcome": None, "reason": None, "check_passed": None, "pr": None, "worker": None,
         "progress": None, "blocked_by": None, "elapsed": None,
+        "follow_up_of": _pick(brief.get("follow_up_of"), _JOB_ID),
+        "followed_by": (follow_ups or {}).get(job_id),
     }  # fmt: skip
     if row["state"] == "queued" and states is not None:
         # ADR 0130: a queued job waits while a predecessor is not done; name the first one that is not
@@ -974,6 +1010,10 @@ def _cell(row: dict, col: str) -> str:
         return _progress_text(row["progress"], long=False) if row["progress"] else "-"
     if col == "profile" and row["brief"] == "unreadable":
         return "brief unreadable"
+    if col == "follow-up":
+        if row["followed_by"]:
+            return f"-> {row['followed_by']}"
+        return f"<- {row['follow_up_of']}" if row["follow_up_of"] else "-"
     if col == "state" and row["blocked_by"]:
         return f"blocked by {row['blocked_by']}"
     if col == "outcome" and row["handback"] in ("mismatch", "unreadable"):
@@ -1029,12 +1069,14 @@ def list_jobs(a: argparse.Namespace, env: dict[str, str]) -> int:
                 file=sys.stderr,
             )
             states = {i: {"state": "?"} for i in ids}
+    follow_ups = _follow_ups(env)
     rows = [
         _list_row(
             env,
             p,
             None if a.offline else states.get(job_id_for(p.stem), {"state": "?"}),
             None if a.offline else states,
+            follow_ups,
         )
         for p in files
     ]

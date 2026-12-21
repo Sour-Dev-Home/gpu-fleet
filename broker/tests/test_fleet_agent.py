@@ -882,3 +882,46 @@ def test_list_progress_keeps_only_codes_numbers_and_one_clean_line(
         "commits": None,
     }
     assert MARK not in out and "\\u001b" not in out
+
+
+def follow_up_pair(tmp_path):
+    """An original job that stopped for a decision, answered by two follow-ups (the newer one wins)."""
+    first = agent.job_id_for(put_brief(tmp_path, 1, 1_700_000_000))
+    older = agent.job_id_for(put_brief(tmp_path, 2, 1_700_000_600, base=None, follow_up_of=first))
+    newer = agent.job_id_for(put_brief(tmp_path, 3, 1_700_001_200, base=None, follow_up_of=first))
+    handback(
+        tmp_path,
+        first,
+        {"job_id": first, "outcome": "needs_decision", "decision": {"question": MARK}},
+    )
+    return first, older, newer
+
+
+def test_list_links_a_job_to_its_newest_follow_up_and_back(tmp_path, env, monkeypatch, capsys):
+    first, older, newer = follow_up_pair(tmp_path)
+    assert agent.main(["list", "--offline", "--json"], env) == 0
+    rows = {r["job_id"]: r for r in json.loads(capsys.readouterr().out)}
+    assert rows[first]["followed_by"] == newer and rows[first]["follow_up_of"] is None
+    assert rows[newer]["follow_up_of"] == first and rows[older]["follow_up_of"] == first
+    assert agent.main(["list", "--offline"], env) == 0
+    out = capsys.readouterr().out
+    assert f"-> {newer}" in out and f"<- {first}" in out and MARK not in out
+
+
+def test_watch_moves_on_from_an_answered_decision_to_its_follow_up(tmp_path, env, capsys):
+    first, _, newer = follow_up_pair(tmp_path)
+    arrives = iter([lambda: handback(tmp_path, newer, {"job_id": newer, "outcome": "done"})])
+    assert agent.main(["watch", first], env, sleep=lambda s: next(arrives)()) == 0
+    out = capsys.readouterr().out
+    assert f"watching its follow-up {newer}" in out and f"{newer}: outcome: done" in out
+    assert MARK not in out  # the answered question is not printed again
+
+
+def test_watch_on_an_unanswered_decision_still_stops_there(tmp_path, env, capsys):
+    first = agent.job_id_for(put_brief(tmp_path, 1, 1_700_000_000))
+    handback(
+        tmp_path,
+        first,
+        {"job_id": first, "outcome": "needs_decision", "decision": {"question": "q"}},
+    )
+    assert agent.main(["watch", first], env, sleep=lambda s: None) == agent.EXIT_DECISION
