@@ -124,7 +124,7 @@ def test_a_running_job_keeps_its_snapshot_and_the_next_job_sees_the_edit(env, mo
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
     repo, base = make_repo(env)
     path = write_profiles(env / "profiles.json", repo, env)
-    runner = make_agent(ProfileSource(path), pr_lookup=lambda wt: PR, worker_name="laptop")
+    runner = make_agent(ProfileSource(path), pr_lookup=lambda wt, branch: PR, worker_name="laptop")
     raw = brief_bytes(base)
 
     def edit_mid_job(dest):  # the file changes while the job is running
@@ -258,7 +258,7 @@ def test_a_changed_worktrees_path_warns_at_reload(tmp_path, counted, caplog):
 def test_a_profile_removed_after_start_fails_retryable(env):  # noqa: F811
     repo, base = make_repo(env)
     path = write_profiles(env / "profiles.json", repo, env)
-    runner = make_agent(ProfileSource(path), pr_lookup=lambda wt: PR, worker_name="laptop")
+    runner = make_agent(ProfileSource(path), pr_lookup=lambda wt, branch: PR, worker_name="laptop")
     d = doc_of(path)
     rewrite(path, {"profiles": {"renamed": d["profiles"]["demo"]}})
     raw = brief_bytes(base)
@@ -284,7 +284,7 @@ def test_an_edit_picked_up_by_the_admission_first_still_runs_the_preflight(env, 
     monkeypatch.setattr(
         agent_runner, "preflight_at_start", lambda p, v: seen.append(v) or real(p, v)
     )
-    runner = make_agent(src, pr_lookup=lambda wt: PR, worker_name="laptop")
+    runner = make_agent(src, pr_lookup=lambda wt, branch: PR, worker_name="laptop")
     start_version = src.fingerprint
     assert seen == [start_version]
     d = doc_of(path)
@@ -304,7 +304,7 @@ def test_an_edit_picked_up_by_the_admission_first_still_runs_the_preflight(env, 
 def test_a_profile_never_advertised_is_still_permanent(env):  # noqa: F811
     repo, base = make_repo(env)
     path = write_profiles(env / "profiles.json", repo, env)
-    runner = make_agent(ProfileSource(path), pr_lookup=lambda wt: PR, worker_name="laptop")
+    runner = make_agent(ProfileSource(path), pr_lookup=lambda wt, branch: PR, worker_name="laptop")
     raw = brief_bytes(base).replace(b'"demo"', b'"nope"')
     with pytest.raises(JobFailed, match="lacks") as ei:
         runner(Job("agent-0123", sha(raw), "claude-sonnet", "agent-v1"), lambda: None,

@@ -29,7 +29,8 @@ def gh_agent_prs(repo: Path, job_id: str) -> list[dict] | None:
     """The PRs of one agent job's branches (agent/<id> and the rerun branches agent/<id>-N) in any state, as
     [{"number", "state", "head"}]; [] when the query worked and found none; None when gh cannot say (ADR 0130: a gh
     error is never "not merged"). One search by branch name, so a job's age does not matter: GitHub's `head:` qualifier
-    matches the branch name as a prefix, and the caller keeps only the exact agent/<id>(-N) names."""
+    matches the branch name as a prefix, and the caller keeps only the exact agent/<id>(-N) names. A branch name after
+    "agent/" works as the id too: a follow-up's branch is named after the first job, not after the follow-up."""
     found = _pr_rows(_gh_json(
         ["pr", "list", "--state", "all", "--limit", "50", "--search", f"head:agent/{job_id}",
          "--json", "number,state,headRefName"], repo))  # fmt: skip
@@ -60,9 +61,12 @@ def _pr_rows(doc: object) -> list[dict] | None:
     ]
 
 
-def gh_pr(worktree: Path) -> dict | None:
-    """The PR of the worktree's branch: {"number", "url", "auto_merge"}, or None."""
-    d = _gh(["pr", "view", "--json", "number,url,autoMergeRequest"], worktree)
+def gh_pr(worktree: Path, branch: str | None) -> dict | None:
+    """The PR of the attempt's branch: {"number", "url", "auto_merge"}, or None. The branch is named: gh's own
+    current-branch resolution once answered nothing for a follow-up's branch with an open PR, and the job was handed
+    back not_delivered. Only an attempt recorded without a branch falls back to it."""
+    target = [branch] if branch else []
+    d = _gh(["pr", "view", *target, "--json", "number,url,autoMergeRequest"], worktree)
     if d is None or not isinstance(d.get("number"), int) or not isinstance(d.get("url"), str):
         return None
     return {

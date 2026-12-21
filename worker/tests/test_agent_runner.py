@@ -30,7 +30,7 @@ def env(tmp_path, monkeypatch):
 
 
 def make_runner(
-    tmp_path, monkeypatch, mode="ok", clock=time.monotonic, pr_lookup=lambda wt: PR, wall=None,
+    tmp_path, monkeypatch, mode="ok", clock=time.monotonic, pr_lookup=lambda wt, branch: PR, wall=None,
     **profile
 ):  # not `setup`: pytest reserves that name  # fmt: skip
     monkeypatch.setenv("FAKE_CLAUDE_MODE", mode)
@@ -462,7 +462,7 @@ def test_no_pr_is_not_delivered(env, monkeypatch):
     prs = []
     runner = make_agent(
         load_profiles(env / "profiles.json"),
-        pr_lookup=lambda wt: prs.append(wt) or None,
+        pr_lookup=lambda wt, branch: prs.append(wt) or None,
         worker_name="laptop",
     )
     hb = run(runner, brief_bytes(base))
@@ -481,7 +481,7 @@ def test_a_pr_with_a_failed_check_is_check_failed(env, monkeypatch):
 
 def test_no_pr_and_a_failed_check_is_not_delivered(env, monkeypatch):
     runner, _repo, base = make_runner(env, monkeypatch, mode="check-failed")
-    runner = make_agent(load_profiles(env / "profiles.json"), pr_lookup=lambda wt: None)
+    runner = make_agent(load_profiles(env / "profiles.json"), pr_lookup=lambda wt, branch: None)
     hb = run(runner, brief_bytes(base))
     assert (hb["outcome"], hb["reason"]) == ("failed", "not_delivered")
 

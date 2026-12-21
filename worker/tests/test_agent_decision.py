@@ -15,7 +15,7 @@ from test_agent_runner import PR, calls, run
 from test_agent_runner import make_runner as _make_runner
 
 
-def delivered(wt):
+def delivered(wt, branch):
     """The PR exists once the agent has delivered (the fake writes .stamp then); a decision stops before that."""
     return PR if (wt / ".stamp").exists() else None
 
@@ -82,7 +82,7 @@ def test_a_decision_is_asked_but_nothing_pushed_when_gh_cannot_say_whether_a_pr_
 ):
     # gh failed: a PR with auto-merge on may exist, and a WIP push onto its branch could merge half-done work
     runner, base, remote = decision_runner(
-        env, monkeypatch, lambda wt: None, prs=lambda repo, job_id: None
+        env, monkeypatch, lambda wt, branch: None, prs=lambda repo, job_id: None
     )
     with caplog.at_level("WARNING"):
         hb = run(runner, brief_bytes(base), job_id="agent-q")
@@ -97,7 +97,7 @@ def test_a_decision_is_ignored_when_the_job_list_shows_a_pr_the_branch_lookup_mi
 ):
     rows = [{"number": 9, "state": "OPEN", "head": "agent/agent-q"}]
     runner, base, remote = decision_runner(
-        env, monkeypatch, lambda wt: None, prs=lambda repo, job_id: rows
+        env, monkeypatch, lambda wt, branch: None, prs=lambda repo, job_id: rows
     )
     hb = run(runner, brief_bytes(base), job_id="agent-q")
     assert hb["outcome"] != "needs_decision" and "decision" not in hb
@@ -107,7 +107,7 @@ def test_a_decision_is_ignored_when_the_job_list_shows_a_pr_the_branch_lookup_mi
 def test_a_pr_on_another_attempts_branch_does_not_stop_this_attempts_push(env, monkeypatch):
     rows = [{"number": 8, "state": "CLOSED", "head": "agent/agent-q-1"}]
     runner, base, remote = decision_runner(
-        env, monkeypatch, lambda wt: None, prs=lambda repo, job_id: rows
+        env, monkeypatch, lambda wt, branch: None, prs=lambda repo, job_id: rows
     )
     hb = run(runner, brief_bytes(base), job_id="agent-q")
     assert (hb["outcome"], hb["pushed"]) == ("needs_decision", True)
@@ -116,7 +116,7 @@ def test_a_pr_on_another_attempts_branch_does_not_stop_this_attempts_push(env, m
 
 def test_a_decision_hands_back_no_pr_when_the_lookup_finds_none(env, monkeypatch):
     seen = []
-    runner, base, _ = decision_runner(env, monkeypatch, lambda wt: seen.append(wt))
+    runner, base, _ = decision_runner(env, monkeypatch, lambda wt, branch: seen.append(wt))
     hb = run(runner, brief_bytes(base))
     assert seen != []  # M3: the PR is always looked up
     assert (hb["outcome"], hb["pr"]) == ("needs_decision", None)
@@ -125,7 +125,7 @@ def test_a_decision_hands_back_no_pr_when_the_lookup_finds_none(env, monkeypatch
 def test_a_decision_is_ignored_when_a_pr_already_exists(env, monkeypatch, caplog):
     # a PR exists: the agent is delivering, so the decision is dropped and the normal path runs (and fails its check here)
     pr = {"number": 9, "url": "https://github.invalid/o/r/pull/9", "auto_merge": False}
-    runner, base, remote = decision_runner(env, monkeypatch, lambda wt: pr)
+    runner, base, remote = decision_runner(env, monkeypatch, lambda wt, branch: pr)
     with caplog.at_level("WARNING"):
         hb = run(runner, brief_bytes(base), job_id="agent-q")
     assert hb["outcome"] != "needs_decision" and "decision" not in hb
@@ -288,6 +288,55 @@ def test_a_follow_up_answers_a_decision_in_the_same_session_and_worktree(env, mo
     assert last["args"][last["args"].index("--resume") + 1] == first["session_id"]
     assert last["cwd"] == str(env / "wt" / "agent-q") and "go with exact" in last["stdin"]
     assert (again["outcome"], again["follow_up_of"]) == ("done", "agent-q")
+
+
+def by_branch(branch_with_pr):
+    """gh as it answers a lookup by branch name: the PR only for its own branch, once delivered (as `delivered`). A
+    lookup that names no branch is the current-branch resolution that missed PR #2398 (job agent-d337db21edf602601042),
+    so it finds nothing."""
+    return lambda wt, branch=None: delivered(wt, branch) if branch == branch_with_pr else None
+
+
+def gh_search(rows):
+    """gh_agent_prs as gh answers it: `head:agent/<id>` matches the branch name as a prefix."""
+    return lambda repo, job_id: [r for r in rows if r["head"].startswith(f"agent/{job_id}")]
+
+
+def test_a_follow_up_that_answers_a_decision_finds_its_pr_by_the_first_jobs_branch(
+    env, monkeypatch
+):
+    # the follow-up has its own job id, but it resumes on agent/agent-q, pushed by the decision stop with no upstream
+    runner, base, _remote = decision_runner(env, monkeypatch, by_branch("agent/agent-q"))
+    assert run(runner, brief_bytes(base), job_id="agent-q")["pushed"] is True
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
+    hb = run(runner, follow_up("agent-q", "go with exact"), job_id="agent-r")
+    assert (hb["outcome"], hb["reason"], hb["pr"]) == (
+        "done",
+        None,
+        {"number": 7, "url": PR["url"]},
+    )
+    assert worktree.Registry(env / "wt" / "registry.json").latest("agent-r")["pr"] == 7
+
+
+def test_a_follow_ups_decision_is_ignored_when_the_first_jobs_branch_has_a_pr(env, monkeypatch):
+    # the follow-up asks again; its PR sits on agent/agent-q, which a list by the follow-up's own id never names
+    rows = [{"number": 9, "state": "OPEN", "head": "agent/agent-q"}]
+    runner, base, remote = decision_runner(
+        env, monkeypatch, lambda wt, branch=None: None, prs=lambda repo, job_id: []
+    )
+    run(runner, brief_bytes(base), job_id="agent-q")
+    pushed = git("rev-parse", "agent/agent-q", cwd=remote)
+    runner = make_agent(
+        load_profiles(env / "profiles.json"),
+        pr_lookup=lambda wt, branch=None: None,
+        pr_list=gh_search(rows),
+        worker_name="laptop",
+    )
+    hb = run(runner, follow_up("agent-q", "go with exact"), job_id="agent-r")
+    assert hb["outcome"] != "needs_decision" and "decision" not in hb
+    assert (
+        git("rev-parse", "agent/agent-q", cwd=remote) == pushed
+    )  # no WIP commit on the PR's branch
 
 
 def test_cleanup_keeps_a_decision_worktree_for_seven_days_like_a_failed_attempt(env, monkeypatch):

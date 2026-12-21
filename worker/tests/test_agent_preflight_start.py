@@ -22,7 +22,9 @@ def start(env, monkeypatch, caplog, level=logging.INFO, **profile):  # noqa: F81
     repo, base = make_repo(env)
     path = write_profiles(env / "profiles.json", repo, env, **profile)
     with caplog.at_level(level):
-        runner = make_agent(load_profiles(path), pr_lookup=lambda wt: PR, worker_name="laptop")
+        runner = make_agent(
+            load_profiles(path), pr_lookup=lambda wt, branch: PR, worker_name="laptop"
+        )
     return runner, repo, base
 
 
@@ -77,7 +79,7 @@ def test_a_missing_repo_directory_warns_once_without_the_restart_hint(env, monke
     path = write_profiles(env / "profiles.json", gone, env, preflight=[GOOD, MISSING])
     calls = counting_run_command(monkeypatch)
     with caplog.at_level(logging.INFO):
-        make_agent(load_profiles(path), pr_lookup=lambda wt: PR, worker_name="laptop")
+        make_agent(load_profiles(path), pr_lookup=lambda wt, branch: PR, worker_name="laptop")
     (warn,) = messages(caplog, logging.WARNING)
     assert f"repo directory not found: {gone}" in warn and "profile demo" in warn
     assert "restarted" not in warn
@@ -142,7 +144,7 @@ def test_a_reload_with_a_new_version_runs_the_preflight_once(env, monkeypatch, c
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
     repo, base = make_repo(env)
     path = write_profiles(env / "profiles.json", repo, env, preflight=[GOOD])
-    runner = make_agent(ProfileSource(path), pr_lookup=lambda wt: PR, worker_name="laptop")
+    runner = make_agent(ProfileSource(path), pr_lookup=lambda wt, branch: PR, worker_name="laptop")
     calls = counting_run_command(monkeypatch)
     d = doc_of(path)
     d["profiles"]["demo"]["preflight"] = [GOOD, MISSING]
@@ -161,7 +163,7 @@ def test_an_unchanged_version_does_not_run_it_again(env, monkeypatch, caplog):  
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
     repo, base = make_repo(env)
     path = write_profiles(env / "profiles.json", repo, env, preflight=[GOOD])
-    runner = make_agent(ProfileSource(path), pr_lookup=lambda wt: PR, worker_name="laptop")
+    runner = make_agent(ProfileSource(path), pr_lookup=lambda wt, branch: PR, worker_name="laptop")
     calls = counting_run_command(monkeypatch)
     one_job(runner, base, 1)
     one_job(runner, base, 2)

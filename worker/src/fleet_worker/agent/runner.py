@@ -486,7 +486,8 @@ def _handback(job: Job, brief: Brief, profile: Profile, doc: dict, path: Path, s
 def make_agent(
     profiles: dict[str, Profile] | ProfileSource,
     *,
-    pr_lookup: Callable[[Path], dict | None] = gh_pr,
+    # (worktree, the attempt's branch)
+    pr_lookup: Callable[[Path, str | None], dict | None] = gh_pr,
     worker_name: str | None = None,
     clock: Callable[[], float] = time.monotonic,
     progress_interval: float = progress.INTERVAL_SECONDS,
@@ -731,7 +732,7 @@ def make_agent(
 
         def finish(outcome: str, reason: str | None, *, delivery: bool = False, decision: dict | None = None,
                    pushed: bool = False) -> bytes:  # fmt: skip
-            pr = None if decision else pr_lookup(path)  # a decision opens no PR
+            pr = None if decision else pr_lookup(path, branch)  # a decision opens no PR
             if (
                 delivery
             ):  # "done" is a PR and a passed check; the one gh lookup decides which failure it is
@@ -773,9 +774,11 @@ def make_agent(
                 if decision is None:
                     return finish("failed", "bad_output")
                 # `gh pr view` answers None for "no PR" and for a gh failure alike, so an empty answer is confirmed
-                # by the job's PR list, which tells the two apart (None: gh cannot say).
-                found = pr_lookup(path)
-                rows = [] if found is not None else pr_list(profile.repo, job.job_id)
+                # by the job's PR list, which tells the two apart (None: gh cannot say). The list is by the attempt's
+                # branch: a follow-up's own job id never names it, as the branch is the first job's.
+                found = pr_lookup(path, branch)
+                listed = branch.removeprefix("agent/") if branch else job.job_id
+                rows = [] if found is not None else pr_list(profile.repo, listed)
                 if found is not None or any(r["head"] == branch for r in rows or []):
                     # a PR is open: the agent is delivering, so the stop is dropped and the normal path decides
                     log.warning(

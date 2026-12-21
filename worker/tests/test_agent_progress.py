@@ -29,7 +29,7 @@ def env(tmp_path, monkeypatch):
 def slow_runner(env, interval=0.2, **kw):
     repo, base = make_repo(env)
     profiles = load_profiles(write_profiles(env / "profiles.json", repo, env))
-    return make_agent(profiles, pr_lookup=lambda wt: {"number": 7, "url": "https://x.invalid/pull/7", "auto_merge": False},
+    return make_agent(profiles, pr_lookup=lambda wt, branch: {"number": 7, "url": "https://x.invalid/pull/7", "auto_merge": False},
                       worker_name="laptop", progress_interval=interval, **kw), base  # fmt: skip
 
 
