@@ -270,11 +270,19 @@ def _follow_up_job(env: dict[str, str], job_id: str, message: str, allowed: list
     requires = [f"profile:{profile}"]
     doc = {"schema": BRIEF_SCHEMA, "profile": profile, "follow_up_of": job_id, "message": message,
            "nonce": secrets.token_hex(8)}  # fmt: skip
-    sha = write_brief(folder(env, "FLEET_AGENT_OUTBOX", "outbox"), doc)
+    outbox = folder(env, "FLEET_AGENT_OUTBOX", "outbox")
+    sha = write_brief(outbox, doc)
     job = {"job_id": job_id_for(sha), "input_sha256": sha, "model": model, "prompt_version": PROMPT_VERSION,
            "data_class": "derived", "transport": "tailnet", "requires": requires, "pinned_to": st["done_by"],
            "batch": BATCH}  # fmt: skip
-    _post(env, job, before_post)
+    try:
+        _post(env, job, before_post)
+    except Unconfirmed:
+        raise  # it may be queued: the brief stays, so the job's hand-back can still be checked
+    except Refused:
+        # certainly not queued: `list` and `watch` follow a job's newest follow-up brief, so drop this one
+        _remove(outbox / f"{sha}.json")
+        raise
     return job["job_id"]
 
 
@@ -818,7 +826,8 @@ def _read_inbox_handback(env: dict[str, str], job_id: str) -> dict | None:
 def watch(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
     """Print the job's progress every --interval seconds until its hand-back is in the inbox, then its outcome. Reads
     inbox files only: no broker, no token. Exit codes as `wait`: 0 done, 4 failed, 5 needs_decision; 1: an outcome it does not
-    know; 3: --timeout (default 24 h; watch cannot see a dead or cancelled job, `wait` can)."""
+    know; 3: --timeout (default 24 h; watch cannot see a dead or cancelled job, `wait` can). A needs_decision job
+    whose decision was answered is followed to its newest follow-up, and --timeout covers the whole chain."""
     if not _FILE_ID.fullmatch(a.job_id):
         raise ValueError("the job id is a file name: letters, digits, . _ -")
     deadline = clock() + a.timeout * 60 if a.timeout else None
@@ -895,8 +904,12 @@ def _follow_ups(env: dict[str, str]) -> dict[str, str]:
             mtime = p.stat().st_mtime
         except OSError:
             continue
-        if of is not None and (of not in newest or mtime > newest[of][0]):
-            newest[of] = (mtime, job_id_for(p.stem))
+        key = (
+            mtime,
+            job_id_for(p.stem),
+        )  # the id breaks a tie, so a copied outbox gives the same answer
+        if of is not None and (of not in newest or key > newest[of]):
+            newest[of] = key
     return {of: jid for of, (_, jid) in newest.items()}
 
 
