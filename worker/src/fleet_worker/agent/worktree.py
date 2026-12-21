@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -73,14 +74,28 @@ _REGISTRY_LOCK = (
 )  # every registry file read-modify-write, across the jobs of this worker
 
 
-def add(repo: Path, root: Path, job_id: str, base: str, hooks_path: str | None) -> tuple[Path, str]:
-    """A new worktree for the job at `base`; (its path, its branch). Fetches origin once if `base` is unknown."""
+def add(
+    repo: Path,
+    root: Path,
+    job_id: str,
+    base: str,
+    hooks_path: str | None,
+    seed_files: tuple[str, ...] = (),
+) -> tuple[Path, str]:
+    """A new worktree for the job at `base`; (its path, its branch). Fetches origin once if `base` is unknown.
+    `seed_files` (ADR 0140) are copied in from `repo` before it returns; a bad seed fails the job and removes the
+    worktree."""
     with _ADD_LOCK:
-        return _add(repo, root, job_id, base, hooks_path)
+        return _add(repo, root, job_id, base, hooks_path, seed_files)
 
 
 def _add(
-    repo: Path, root: Path, job_id: str, base: str, hooks_path: str | None
+    repo: Path,
+    root: Path,
+    job_id: str,
+    base: str,
+    hooks_path: str | None,
+    seed_files: tuple[str, ...],
 ) -> tuple[Path, str]:
     if not has_commit(repo, base):
         _git("-C", str(repo), "fetch", "--quiet", "origin")
@@ -104,7 +119,32 @@ def _add(
                 f"git config core.hooksPath exit {set_hooks.returncode}",
                 retryable=True,
             )
+    try:
+        _seed(repo, path, seed_files)
+    except BaseException:
+        discard(
+            repo, path, branch
+        )  # claude never ran: no work to keep, and the rerun finds no stale branch
+        raise
     return path, branch
+
+
+def _seed(repo: Path, path: Path, seed_files: tuple[str, ...]) -> None:
+    """ADR 0140: copy each seed from the main checkout into the new worktree, byte for byte. Each must exist and be
+    git-ignored there, so no commit of the job can carry it. Contents are never read or logged: only the path."""
+    for rel in seed_files:
+        source, target = repo / rel, path / rel
+        if not source.is_file():
+            raise JobFailed("bad_input", f"seed file missing: {rel}", retryable=False)
+        if _git("-C", str(path), "check-ignore", "-q", "--", rel).returncode != 0:
+            raise JobFailed("bad_input", f"seed file not git-ignored: {rel}", retryable=False)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+        except OSError as e:
+            raise JobFailed(
+                "model_error", f"seed file not copied: {rel} ({type(e).__name__})", retryable=True
+            ) from None
 
 
 def head(path: Path) -> str:

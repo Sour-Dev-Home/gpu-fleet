@@ -644,7 +644,12 @@ def make_agent(
                 )
                 log.info("agent base taken from origin/main", extra={"job_id": job.job_id})
             path, branch = worktree.add(
-                profile.repo, profile.worktrees, job.job_id, base, profile.hooks_path
+                profile.repo,
+                profile.worktrees,
+                job.job_id,
+                base,
+                profile.hooks_path,
+                profile.seed_files,
             )
             session = str(uuid.uuid4())  # ours, so a crash still leaves a session id to resume
             fresh = True

@@ -537,3 +537,31 @@ def test_a_preflight_that_raises_not_oserror_still_abandons_the_worktree(env, mo
     with pytest.raises(ValueError):
         run(runner, brief_bytes(base))
     no_attempt_left(env, repo)
+
+
+def test_the_profiles_seed_files_reach_worktree_add(env, monkeypatch):
+    runner, _repo, base = make_runner(env, monkeypatch, seed_files=["secret.txt", "a/b.txt"])
+    seen = []
+    real_add = worktree.add
+
+    def spy(*a, **k):
+        seen.append((a, k))
+        return real_add(*a, **k)
+
+    monkeypatch.setattr(worktree, "add", spy)
+    with pytest.raises(
+        JobFailed
+    ):  # the seeds are missing here; this test is only about what add was given
+        run(runner, brief_bytes(base))
+    ((a, k),) = seen
+    assert ("secret.txt", "a/b.txt") in (*a, *k.values())
+
+
+def test_a_missing_seed_file_fails_before_claude_and_leaves_nothing(env, monkeypatch):
+    clock = RunClock(monkeypatch, claude_seconds=0)
+    runner, repo, base = make_runner(env, monkeypatch, clock=clock, seed_files=["secret.txt"])
+    with pytest.raises(JobFailed) as e:
+        run(runner, brief_bytes(base))
+    assert (e.value.reason, e.value.retryable) == ("bad_input", False)
+    assert "seed file missing: secret.txt" in str(e.value) and clock.given == []
+    no_attempt_left(env, repo)
