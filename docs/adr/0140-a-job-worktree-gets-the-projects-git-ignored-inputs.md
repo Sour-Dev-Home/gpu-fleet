@@ -1,6 +1,6 @@
 # 0140. A job's worktree gets the project's git-ignored inputs
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-21)
 **Date:** 2026-12-21
 **Amends:** [0117](0117-claude-agent-briefs-run-as-fleet-jobs.md)
 
