@@ -42,6 +42,23 @@ def test_notes_include_the_shots_description_in_piece_order(tmp_path):
     assert editcontext._notes(tmp_path, 1)["description"] == "A man stands.\nHe runs."
 
 
+def test_notes_show_each_repeated_person_and_action_once(tmp_path):
+    _piece(tmp_path, "001-1.json", text="x")
+    p = {"appearance": "A courier", "position": "left", "doing": "waits"}
+    obs = {**editcontext_obs(), "people": [p, {**p, "appearance": "a COURIER"}, p],
+           "actions": ["Waits.", "waits. ", "Leaves.", "WAITS."]}  # fmt: skip
+    (tmp_path / "pass1" / "001-1.json").write_text(
+        json.dumps({"observation": obs}), encoding="utf-8"
+    )
+    notes = editcontext._notes(tmp_path, 1)
+    assert notes["people"] == ["A courier (waits)"]
+    assert notes["actions"] == ["Waits.", "Leaves."]
+
+
+def editcontext_obs():
+    return {"setting": "a square", "camera": "wide", "confidence": "high", "on_screen_text": []}
+
+
 def test_a_shot_without_descriptions_has_an_empty_one(tmp_path):
     _piece(tmp_path, "001-1.json")
     assert editcontext._notes(tmp_path, 1)["description"] == ""

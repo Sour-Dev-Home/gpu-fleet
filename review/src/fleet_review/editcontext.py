@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from . import bible, listen, pass2rules
+from .dedupe import dedupe
 from .sources import SourceError
 from .store import Store
 
@@ -39,7 +40,8 @@ def _notes(scene_dir: Path, shot: int) -> dict:
             setting.append(obs["setting"])
         people += [x for p in obs.get("people") or [] if (x := _person(p))]
         actions += [a for a in obs.get("actions") or [] if isinstance(a, str)]
-    return {"setting": " / ".join(setting), "people": people, "actions": actions,
+    # old results may hold a repetition loop (ADR 0135): each distinct item once
+    return {"setting": " / ".join(setting), "people": dedupe(people), "actions": dedupe(actions),
             "description": _description(scene_dir, shot)}  # fmt: skip
 
 

@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass, field
 from itertools import combinations
 from pathlib import Path
 
+from ..dedupe import dedupe
 from .config import MAX_NUM_CTX, OPTIONS
 from .llm import content_of
 from .rules import (
@@ -340,8 +341,9 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
 def _merge_observations(obs: list[dict]) -> dict:
     return {
         "setting": " / ".join(dict.fromkeys(o["setting"] for o in obs)),
-        "people": [p for o in obs for p in o["people"]],
-        "actions": [a for o in obs for a in o["actions"]],
+        # old results may hold a repetition loop (ADR 0135): each distinct item once
+        "people": dedupe(p for o in obs for p in o["people"]),
+        "actions": dedupe(a for o in obs for a in o["actions"]),
         "on_screen_text": list(dict.fromkeys(t for o in obs for t in o["on_screen_text"])),
         "camera": " / ".join(dict.fromkeys(o["camera"] for o in obs)),
         "confidence": min((o["confidence"] for o in obs), key=CONFIDENCE.index),

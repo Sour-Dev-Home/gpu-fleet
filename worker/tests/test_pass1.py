@@ -447,6 +447,57 @@ def test_an_invalid_answer_gets_one_repair_with_only_the_path_and_message(shot):
     assert second["options"] == first["options"] and second["format"] == first["format"]
 
 
+LOOP = {**GOOD, "actions": ["She waits."] * 12}
+
+
+def test_a_looping_answer_is_asked_again_once_with_a_repeat_penalty(shot):
+    ollama = FakeOllama(json.dumps(LOOP), json.dumps(GOOD))
+    out = run(shot, ollama)
+    assert json.loads(out)["observation"] == GOOD
+    first, second = ollama.requests
+    assert "repeat_penalty" not in first["options"]
+    assert second["options"] == {**CFG.options, "repeat_penalty": 1.15}
+    assert second["options"]["temperature"] == 0
+    assert second["messages"] == first["messages"]  # the same prompt: no note
+
+
+def test_a_looping_people_list_counts_too(shot):
+    person = GOOD["people"][0]
+    ollama = FakeOllama(json.dumps({**GOOD, "people": [person] * 3}), json.dumps(GOOD))
+    run(shot, ollama)
+    assert len(ollama.requests) == 2
+
+
+def test_an_item_twice_is_not_a_loop(shot):
+    twice = {**GOOD, "actions": ["She waits.", "she waits ", "She leaves."]}
+    ollama = FakeOllama(json.dumps(twice))
+    run(shot, ollama)
+    assert len(ollama.requests) == 1
+
+
+def test_a_sign_shown_three_times_is_not_a_loop(shot):
+    sign = {**GOOD, "on_screen_text": ["EXIT", "exit", "EXIT ", "EXIT"]}
+    ollama = FakeOllama(json.dumps(sign))
+    out = run(shot, ollama)
+    assert len(ollama.requests) == 1
+    assert json.loads(out)["observation"] == sign
+
+
+def test_a_clean_answer_is_not_asked_again(shot):
+    ollama = FakeOllama(json.dumps(GOOD))
+    run(shot, ollama)
+    assert len(ollama.requests) == 1
+
+
+def test_a_retry_that_still_loops_fails_as_bad_output(shot):
+    ollama = FakeOllama(json.dumps(LOOP), json.dumps(LOOP))
+    with pytest.raises(JobFailed) as e:
+        run(shot, ollama)
+    assert e.value.reason == "bad_output" and e.value.retryable
+    assert "repeat" in str(e.value)
+    assert len(ollama.requests) == 2  # one retry, never a third
+
+
 def test_text_that_is_not_json_is_repaired_too(shot):
     ollama = FakeOllama("Sure! Here you go", json.dumps(GOOD))
     assert json.loads(run(shot, ollama))["observation"] == GOOD

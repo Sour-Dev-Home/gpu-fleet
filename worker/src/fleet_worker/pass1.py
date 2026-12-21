@@ -33,6 +33,7 @@ from typing import Any
 import av
 import httpx
 
+from .dedupe import repeats
 from .loop import JobFailed, Runner
 from .ollama import (  # noqa: F401 (re-exported: tests and cli use pass1.check_models etc.)
     Answer,
@@ -284,6 +285,16 @@ def _problems(text: str) -> tuple[Any, list[str]]:
     return doc, validate_observation(doc)
 
 
+REPEAT_PENALTY = 1.15  # the retry's Ollama repeat_penalty (ADR 0135)
+# on_screen_text is left out: a sign or caption can truly show three times
+LIST_FIELDS = ("people", "actions")
+
+
+def _loops(doc: dict) -> bool:
+    """True when any list in the observation holds one item more than twice (a repetition loop)."""
+    return any(repeats(doc.get(name) or []) for name in LIST_FIELDS)
+
+
 # --- temp files (Q157) ---
 
 TEMP_PREFIX = "fleet-pass1-"
@@ -349,7 +360,7 @@ def make_pass1(
         images = [base64.b64encode(f.jpeg).decode("ascii") for f in frames]
         schema = load_schema(job.prompt_version)
 
-        def ask(text: str) -> str:
+        def ask(text: str, options: dict[str, Any] = cfg.options) -> str:
             floor = image_token_floor(frames, text)
             body = {
                 "model": job.model,  # the job's model: the Result key names it
@@ -357,7 +368,7 @@ def make_pass1(
                 "stream": True,
                 "think": False,  # a Thinking edition ignores this; check_models refuses those (ADR 0042)
                 "format": schema,  # structured outputs
-                "options": cfg.options,
+                "options": options,
             }
             answer = _chat(client, body, keepalive, lambda: clock() > deadline)
             # Both guards come before the text is looked at: when the prompt outgrows num_ctx,
@@ -391,6 +402,16 @@ def make_pass1(
                 raise JobFailed(
                     "bad_output", f"invalid after repair: problems={len(problems)}", retryable=True
                 )
+        if _loops(doc):
+            # A repetition loop (ADR 0135): one more try, same prompt and temperature 0, with a
+            # repeat penalty. A second loop is a failed shot, like an invalid repair.
+            text = ask(content, {**cfg.options, "repeat_penalty": REPEAT_PENALTY})
+            doc, problems = _problems(text)
+            if problems or _loops(doc):
+                raise JobFailed(
+                    "bad_output", f"repeating answer after retry: problems={len(problems)}",
+                    retryable=True,
+                )  # fmt: skip
         result = {
             "prompt_version": job.prompt_version,
             "model": job.model,
