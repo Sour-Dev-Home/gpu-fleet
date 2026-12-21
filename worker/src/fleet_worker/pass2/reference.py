@@ -39,7 +39,17 @@ def _manifest(data: Path, chapter: str, version: str) -> dict:
         raise RefError(f"manifest_unreadable:{version}") from None
     if not isinstance(m, dict) or not isinstance(m.get("scenes"), dict):
         raise RefError(f"manifest_unreadable:{version}")
+    for sid, meta in m["scenes"].items():
+        _check_scene(chapter, sid)
+        if not isinstance(meta, dict) or not isinstance(meta.get("sha256"), str):
+            raise RefError(f"manifest_unreadable:{version}")
     return m
+
+
+def _check_scene(chapter: str, sid: str) -> None:
+    """A scene id is <chapter>-s<digits>: it becomes a file name, so nothing else gets through."""
+    if not isinstance(sid, str) or not re.fullmatch(rf"{re.escape(chapter)}-s[0-9]+", sid):
+        raise RefError(f"bad_scene:{sid}")
 
 
 _sleep = time.sleep  # tests replace this so retries do not wait
@@ -63,6 +73,8 @@ def freeze(data: Path, chapter: str, scenes: list[str], now: str) -> str:
     if not scenes:
         raise RefError("no_scenes")
     raws: dict[str, bytes] = {}
+    for sid in scenes:
+        _check_scene(chapter, sid)
     for sid in scenes:
         path = data / sid / "pass2.json"
         try:

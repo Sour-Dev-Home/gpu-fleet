@@ -59,9 +59,9 @@ def valid(answer, ref_ids: list[str], draft_ids: list[str]) -> bool:
 
 
 def judge(
-    ref: dict, draft: dict, descriptions: list[str], run: Callable = subprocess.run
+    ref: dict, draft: dict, descriptions: list[str], run: Callable = subprocess.run, n: int = 6
 ) -> dict | None:
-    p = payload(ref, draft, descriptions)
+    p = payload(ref, draft, descriptions, n)
     ref_ids, draft_ids = [c["id"] for c in p["reference"]], [c["id"] for c in p["draft"]]
     note = ""
     for _ in range(2):

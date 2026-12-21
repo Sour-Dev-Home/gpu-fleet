@@ -15,6 +15,7 @@ Frames and derived text go only to the --ollama-url given (a loopback or private
 
 import argparse
 import csv
+import hashlib
 import ipaddress
 import json
 import os
@@ -400,9 +401,6 @@ def _parser() -> argparse.ArgumentParser:
     )
     sp.add_argument("--data", required=True, type=Path)
     sp.add_argument("--chapter", required=True)
-    sp.add_argument(
-        "--draft", type=Path, default=None, help="the draft folder (needed for claims spots)"
-    )
     g = ref.add_parser(
         "gate", help="exit 0 only when the latest run passed and the judge is trusted"
     )
@@ -417,9 +415,20 @@ def _spot(a, reference, refscore) -> int:
         print("reference: no score run", file=sys.stderr)
         return 1
     todo = [(i, s) for i, s in enumerate(run.get("spot", [])) if s.get("agree") is None]
-    if a.draft is None and any(s["kind"] == "claims" for _, s in todo):
-        print("reference: --draft is needed for claims spots", file=sys.stderr)
+    draft = Path(run["draft"]) if isinstance(run.get("draft"), str) else None
+    claims = sorted({s["scene"] for _, s in todo if s["kind"] == "claims"})
+    if claims and draft is None:
+        print("reference: no_draft_folder", file=sys.stderr)
         return 1
+    for sid in claims:  # show the draft that was scored, never a newer one
+        try:
+            raw = (draft / sid / "pass2.json").read_bytes()
+        except OSError:
+            raw = b""
+        want = (run.get("scenes", {}).get(sid) or {}).get("draft_sha256")
+        if hashlib.sha256(raw).hexdigest() != want:
+            print(f"reference: draft_changed:{sid}", file=sys.stderr)
+            return 1
     refs = reference.load(a.data, a.chapter, run.get("reference"))
 
     def cue(doc: dict | None, cid: str) -> dict:
@@ -430,7 +439,7 @@ def _spot(a, reference, refscore) -> int:
         r = cue(refs.get(s["scene"]), s["id"])
         print(f"  reference brief: {r.get('brief')}\n  reference full: {r.get('full')}")
         if s["kind"] == "claims":
-            d = cue(refscore._read(a.draft / s["scene"] / "pass2.json"), s["id"])
+            d = cue(refscore._read(draft / s["scene"] / "pass2.json"), s["id"])
             print(f"  draft brief: {d.get('brief')}\n  draft full: {d.get('full')}")
         while (ans := input("Agree with the judge? [y/n] ").strip().lower()) not in ("y", "n"):
             pass
@@ -461,6 +470,7 @@ def _reference(a) -> int:
                 now,
                 speech_cps(read_rate(a.data), cfg),
                 cfg["gap_margin"],
+                n=int(cfg["script_run_words"]),
             )
             for sid, s in r["scenes"].items():
                 print(
@@ -537,8 +547,8 @@ def main(argv: list[str] | None = None) -> int:
         return _reference(a)
     if a.cmd == "run":
         if (
-            not a.scene and a.out is None
-        ):  # a whole-chapter run waits for the reference gate (ADR 0134)
+            not a.scene
+        ):  # a whole-chapter run, with or without --out, waits for the reference gate (ADR 0134)
             from . import refscore
 
             ok, why = refscore.gate(a.data, a.chapter)

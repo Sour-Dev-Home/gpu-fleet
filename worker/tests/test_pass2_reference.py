@@ -185,3 +185,34 @@ def test_a_rename_that_never_succeeds_is_a_coded_error_with_no_leftovers(tmp_pat
         reference.freeze(tmp_path, "ch1", ["ch1-s001"], "t")
     assert not (tmp_path / "ch1/reference/.tmp-v1").exists()
     assert reference.latest(tmp_path, "ch1") is None
+
+
+@pytest.mark.parametrize(
+    "sid", ["../x", "ch2-s001", "ch1-s", "ch1-s001/../x", "ch1-sx1", "xch1-s001"]
+)
+def test_freeze_refuses_a_scene_id_outside_the_chapter(tmp_path, sid):
+    with pytest.raises(reference.RefError, match="bad_scene:"):
+        reference.freeze(tmp_path, "ch1", [sid], "t")
+    assert reference.latest(tmp_path, "ch1") is None
+
+
+def _frozen_manifest(tmp_path, mutate):
+    _scene(tmp_path, "ch1-s001")
+    reference.freeze(tmp_path, "ch1", ["ch1-s001"], "t")
+    path = tmp_path / "ch1/reference/v1/manifest.json"
+    m = json.loads(path.read_text(encoding="utf-8"))
+    mutate(m)
+    path.write_text(json.dumps(m), encoding="utf-8")
+
+
+def test_load_refuses_a_manifest_scene_id_outside_the_chapter(tmp_path):
+    _frozen_manifest(tmp_path, lambda m: m["scenes"].update({"../x": m["scenes"]["ch1-s001"]}))
+    with pytest.raises(reference.RefError, match="bad_scene:"):
+        reference.load(tmp_path, "ch1")
+
+
+@pytest.mark.parametrize("bad", ["text", None, {"prompt_version": "pass2-v8"}, {"sha256": 5}])
+def test_a_manifest_scene_entry_that_is_not_a_hash_record_is_a_coded_error(tmp_path, bad):
+    _frozen_manifest(tmp_path, lambda m: m["scenes"].update({"ch1-s001": bad}))
+    with pytest.raises(reference.RefError, match="manifest_unreadable:v1"):
+        reference.load(tmp_path, "ch1")

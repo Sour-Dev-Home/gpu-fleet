@@ -1,3 +1,4 @@
+import hashlib
 import json
 import random
 
@@ -162,7 +163,7 @@ def test_score_run_passes_the_descriptions_in_file_order(tmp_path):
     (d / "c.json").write_text(json.dumps({"nope": 1}), encoding="utf-8")
     seen = []
 
-    def fake(ref, draft, descriptions):
+    def fake(ref, draft, descriptions, n=6):
         seen.append(descriptions)
         return _answer(["covered", "covered"], ["supported", "supported"])
 
@@ -251,12 +252,21 @@ def test_the_cli_prints_the_code_when_there_is_no_reference(tmp_path, capsys):
     assert "no_reference" in capsys.readouterr().err
 
 
-def _run_file(data, run_id, passed, spot):
+def _run_file(data, run_id, passed, spot, **extra):
     f = data / "ch1" / "scores"
     f.mkdir(parents=True, exist_ok=True)
-    (f / f"{run_id}.json").write_text(
-        json.dumps({"run": run_id, "passed": passed, "scenes": {}, "spot": spot}), encoding="utf-8"
-    )
+    (data / "ch1" / "reference" / "v1").mkdir(parents=True, exist_ok=True)
+    doc = {"run": run_id, "passed": passed, "reference": "v1", "scenes": {}, "spot": spot, **extra}
+    (f / f"{run_id}.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+def _scored(drafts):
+    """The run-file fields spot reads: the draft folder and the draft's recorded hash."""
+    raw = (drafts / "ch1-s001" / "pass2.json").read_bytes()
+    return {
+        "draft": str(drafts),
+        "scenes": {"ch1-s001": {"draft_sha256": hashlib.sha256(raw).hexdigest()}},
+    }
 
 
 def _spot(kind, sid, agree=None, verdict="covered"):
@@ -303,17 +313,17 @@ def test_a_scene_run_is_not_gated(tmp_path, capsys):
     assert "reference gate" not in capsys.readouterr().err
 
 
-def test_an_out_run_is_not_gated(tmp_path, capsys):
+def test_an_out_run_without_a_scene_is_gated_too(tmp_path, capsys):
     argv = ["run", "--data", str(tmp_path), "--chapter", "ch1", "--table", str(tmp_path)]
-    cli.main([*argv, "--out", str(tmp_path / "o")])
-    assert "reference gate" not in capsys.readouterr().err
+    rc = cli.main([*argv, "--out", str(tmp_path / "o")])
+    assert rc == 1 and "reference gate: no score run" in capsys.readouterr().err
 
 
 def test_the_gate_command_prints_the_reason_and_sets_the_exit_code(tmp_path, capsys):
     args = ["reference", "gate", "--data", str(tmp_path), "--chapter", "ch1"]
     assert cli.main(args) == 1
     assert "reference gate: no score run" in capsys.readouterr().out
-    _run_file(tmp_path, "2026-12-21T010000Z", True, [])
+    _run_file(tmp_path, "2026-12-21T010000Z", True, [{"agree": True}])
     assert cli.main(args) == 0
     assert "reference gate: passed" in capsys.readouterr().out
 
@@ -323,12 +333,11 @@ def test_spot_asks_each_unanswered_spot_and_records_the_answer(tmp_path, monkeyp
     data, drafts = tmp_path / "data", tmp_path / "drafts"
     spots = [_spot("coverage", "silent:1"), _spot("claims", "silent:1", verdict="false"),
              _spot("coverage", "silent:2", agree=True)]  # fmt: skip
-    _run_file(data, "2026-12-21T010000Z", True, spots)
+    _run_file(data, "2026-12-21T010000Z", True, spots, **_scored(drafts))
     answers = iter(["y", "n"])
     prompts = []
     monkeypatch.setattr("builtins.input", lambda p="": prompts.append(p) or next(answers))
-    rc = cli.main(["reference", "spot", "--data", str(data), "--chapter", "ch1",
-                   "--draft", str(drafts)])  # fmt: skip
+    rc = cli.main(["reference", "spot", "--data", str(data), "--chapter", "ch1"])
     out = capsys.readouterr().out
     assert rc == 0 and len(prompts) == 2 and prompts[0] == "Agree with the judge? [y/n] "
     assert "A woman crosses the bridge." in out and "covered" in out
@@ -347,12 +356,154 @@ def test_spot_asks_again_on_an_unclear_answer(tmp_path, monkeypatch):
     assert saved[0]["agree"] is True
 
 
-def test_spot_needs_the_draft_folder_for_a_claims_spot(tmp_path, capsys):
+def test_spot_has_no_draft_option_it_reads_the_scored_folder_from_the_run(capsys):
+    try:
+        cli.main(["reference", "spot", "--data", "d", "--chapter", "ch1", "--draft", "x"])
+    except SystemExit:
+        pass
+    assert "unrecognized arguments: --draft" in capsys.readouterr().err
+
+
+def test_spot_refuses_a_draft_that_changed_since_it_was_scored(tmp_path, monkeypatch, capsys):
+    _setup(tmp_path, _GOOD)
+    data, drafts = tmp_path / "data", tmp_path / "drafts"
+    spots = [_spot("claims", "silent:1", verdict="false")]
+    _run_file(data, "2026-12-21T010000Z", True, spots, **_scored(drafts))
+    path = drafts / "ch1-s001" / "pass2.json"
+    path.write_text(path.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    monkeypatch.setattr("builtins.input", lambda p="": "y")
+    assert cli.main(["reference", "spot", "--data", str(data), "--chapter", "ch1"]) == 1
+    err = capsys.readouterr().err
+    assert "draft_changed:ch1-s001" in err
+    saved = json.loads((data / "ch1/scores/2026-12-21T010000Z.json").read_text())["spot"]
+    assert saved[0]["agree"] is None
+
+
+def test_spot_on_a_claims_spot_of_a_run_without_a_draft_folder_is_refused(tmp_path, capsys):
     _setup(tmp_path, _GOOD)
     data = tmp_path / "data"
     _run_file(data, "2026-12-21T010000Z", True, [_spot("claims", "silent:1", verdict="false")])
     assert cli.main(["reference", "spot", "--data", str(data), "--chapter", "ch1"]) == 1
-    assert "--draft" in capsys.readouterr().err
+    assert "no_draft_folder" in capsys.readouterr().err
+
+
+def test_gate_fails_when_the_reference_changed_since_the_latest_run(tmp_path):
+    _run_file(tmp_path, "2026-12-21T010000Z", True, [{"agree": True}])
+    assert refscore.gate(tmp_path, "ch1") == (True, "passed")
+    (tmp_path / "ch1" / "reference" / "v2").mkdir()
+    assert refscore.gate(tmp_path, "ch1") == (False, "reference changed since the latest run")
+
+
+def test_gate_fails_when_there_is_no_reference_at_all(tmp_path):
+    _run_file(tmp_path, "2026-12-21T010000Z", True, [{"agree": True}])
+    (tmp_path / "ch1" / "reference" / "v1").rmdir()
+    assert refscore.gate(tmp_path, "ch1") == (False, "reference changed since the latest run")
+
+
+def test_gate_fails_when_a_run_that_named_no_reference_meets_none(tmp_path):
+    _run_file(tmp_path, "2026-12-21T010000Z", True, [{"agree": True}], reference=None)
+    (tmp_path / "ch1" / "reference" / "v1").rmdir()
+    assert refscore.gate(tmp_path, "ch1") == (False, "reference changed since the latest run")
+
+
+def test_gate_fails_when_the_latest_run_has_no_spot_checks(tmp_path):
+    _run_file(tmp_path, "2026-12-21T010000Z", True, [])
+    assert refscore.gate(tmp_path, "ch1") == (False, "no spot checks")
+
+
+def test_earlier_answers_do_not_stand_in_for_a_latest_run_with_no_spot_checks(tmp_path):
+    _run_file(tmp_path, "2026-12-20T010000Z", False, [{"agree": True}] * 3)
+    _run_file(tmp_path, "2026-12-21T010000Z", True, [])
+    assert refscore.gate(tmp_path, "ch1") == (False, "no spot checks")
+
+
+def test_a_draft_with_the_reference_hash_is_not_a_draft_even_without_the_hand_marker(tmp_path):
+    data, drafts = _setup(tmp_path, _GOOD)
+    raw = json.dumps(_doc("ch1-s001", _GOOD, producer=None)).encode()
+    v1 = data / "ch1" / "reference" / "v1"
+    (v1 / "ch1-s001.json").write_bytes(raw)
+    m = json.loads((v1 / "manifest.json").read_text(encoding="utf-8"))
+    m["scenes"]["ch1-s001"]["sha256"] = hashlib.sha256(raw).hexdigest()
+    (v1 / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+    (drafts / "ch1-s001" / "pass2.json").write_bytes(raw)
+    r = refscore.score_run(data, "ch1", drafts, "t", 15.0, 0.3, judge_fn=lambda *a, **k: None)
+    assert r["scenes"]["ch1-s001"]["status"] == "not_a_draft"
+
+
+def _scene_status(tmp_path, draft_doc=None, copy_reference=False):
+    data, drafts = _setup(tmp_path, _GOOD)
+    path = drafts / "ch1-s001" / "pass2.json"
+    if copy_reference:
+        path.write_bytes((data / "ch1/reference/v1/ch1-s001.json").read_bytes())
+    elif draft_doc is not None:
+        path.write_text(json.dumps(draft_doc), encoding="utf-8")
+    calls = []
+
+    def fake(*a, **k):
+        calls.append(1)
+        return _answer(["covered", "covered"], ["supported", "supported"])
+
+    r = refscore.score_run(data, "ch1", drafts, "t", 15.0, 0.3, judge_fn=fake)
+    return r, calls, path
+
+
+def test_a_hand_made_draft_is_not_a_draft(tmp_path):
+    r, calls, _ = _scene_status(tmp_path, _doc("ch1-s001", _GOOD, producer="hand"))
+    s = r["scenes"]["ch1-s001"]
+    assert s["status"] == "not_a_draft" and not s["passed"] and not r["passed"] and not calls
+
+
+def test_a_copy_of_the_reference_is_not_a_draft(tmp_path):
+    r, calls, _ = _scene_status(tmp_path, copy_reference=True)
+    assert r["scenes"]["ch1-s001"]["status"] == "not_a_draft" and not calls
+
+
+def test_a_draft_that_names_another_scene_is_not_a_draft(tmp_path):
+    r, calls, _ = _scene_status(tmp_path, _doc("ch1-s002", _GOOD, producer=None))
+    assert r["scenes"]["ch1-s001"]["status"] == "not_a_draft" and not calls
+
+
+def test_the_run_file_records_each_drafts_hash_and_the_draft_folder(tmp_path):
+    r, _, path = _scene_status(tmp_path)
+    want = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert r["scenes"]["ch1-s001"]["draft_sha256"] == want
+    assert r["draft"] == str(path.parent.parent)
+    saved = json.loads((tmp_path / "data/ch1/scores/t.json").read_text(encoding="utf-8"))
+    assert saved["scenes"]["ch1-s001"]["draft_sha256"] == want and saved["draft"] == r["draft"]
+
+
+def test_a_multi_sentence_fragment_brief_is_a_fit_problem():
+    assert refscore.fit_problems(_doc("s", ["The hall is dark and quiet. Rain."]), 15.0, 0.3) == 1
+
+
+def test_a_brief_over_the_sentence_cap_is_a_fit_problem():
+    a, b, c = "The hall is dark and quiet.", "A woman crosses the bridge.", "She drops a lantern."
+    two, three = f"{a} {b}", f"{a} {b} {c}"
+    assert refscore.fit_problems(_doc("s", [two]), 1000.0, 0.3) == 0  # fast speech: no gap problem
+    assert refscore.fit_problems(_doc("s", [three]), 1000.0, 0.3) == 1
+
+
+def test_the_score_cli_passes_the_configured_script_run_words(tmp_path, monkeypatch):
+    _setup(tmp_path, _GOOD)
+    review = tmp_path / "data" / "review"
+    review.mkdir()
+    (review / "pass2-config.json").write_text(json.dumps({"script_run_words": 9}), encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(
+        refscore.judge, "judge",
+        lambda ref, draft, desc, n=6: seen.append(n) or _answer(["covered"] * 2, ["supported"] * 2),
+    )  # fmt: skip
+    cli.main(_cli_args(tmp_path))
+    assert seen == [9]
+
+
+def test_judge_payload_uses_the_given_run_length():
+    from fleet_worker.pass2 import judge
+
+    ref = {"entries": [], "checks": {"script": ["one two three four five six"]}}
+    text = "Gate. one two three four five six here."
+    assert judge.payload(ref, {}, [text], n=6)["shots"] == ["Gate."]
+    assert judge.payload(ref, {}, [text], n=7)["shots"] == [text]
 
 
 def test_spot_help_warns_that_it_prints_scene_text(capsys):

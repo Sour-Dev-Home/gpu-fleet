@@ -1,13 +1,14 @@
 """Score a pass 2 draft run against the reference set (ADR 0134). The run file holds ids, verdicts and numbers only;
 derived text stays in the scene files."""
 
+import hashlib
 import json
 import random
 import statistics
 from pathlib import Path
 
 from . import judge, reference
-from .rules import is_sentence
+from .rules import cue_has_fragment, cue_too_long
 from .run import answer_flags
 
 BAR = {"coverage": 0.90, "false": 0, "fit": 0, "concise": 4, "timely": 4}
@@ -19,11 +20,9 @@ def fit_problems(doc: dict, cps: float, margin: float) -> int:
     entries = doc.get("entries", [])
     n = sum(len(f["reasons"]) for f in answer_flags(entries, cps, margin))
     if doc.get("kind") == "movie":
-        n += sum(
-            1
-            for e in entries
-            if e.get("type") == "silent" and e.get("brief") and not is_sentence(e["brief"])
-        )
+        for e in entries:  # the writer's own movie cue checks (rules.validate_answer)
+            if e.get("type") == "silent" and e.get("brief"):
+                n += cue_has_fragment(e["brief"]) + cue_too_long(e["brief"])
     return n
 
 
@@ -94,12 +93,17 @@ def gate(data: Path, chapter: str) -> tuple[bool, str]:
     last = latest_run(data, chapter)
     if last is None:
         return False, "no score run"
+    current = reference.latest(data, chapter)
+    if current is None or last.get("reference") != current:
+        return False, "reference changed since the latest run"
     if not last.get("passed"):
         return False, "latest run not passed"
     if any(s.get("agree") is None for s in last.get("spot", [])):
         return False, "spot checks unanswered"
     a = agreement(data, chapter)
-    if a is not None and a < TRUST:
+    if not last.get("spot") or a is None:
+        return False, "no spot checks"
+    if a < TRUST:
         return False, f"judge agreement {a:.2f} below {TRUST:.2f}"
     return True, "passed"
 
@@ -121,23 +125,34 @@ def _descriptions(data: Path, sid: str) -> list[str]:
 
 
 def score_run(data: Path, chapter: str, draft: Path, now: str, cps: float, margin: float,
-              judge_fn=None, rng: random.Random | None = None) -> dict:  # fmt: skip
+              judge_fn=None, rng: random.Random | None = None, n: int = 6) -> dict:  # fmt: skip
     judge_fn = judge_fn or judge.judge  # looked up at call time, so a test can swap judge.judge
     rng = rng or random.Random()
     version = reference.latest(data, chapter)
     refs = reference.load(data, chapter, version)
+    shas = reference._manifest(data, chapter, version)["scenes"]
     scenes, spot = {}, []
     for sid, ref in sorted(refs.items()):
-        d = _read(draft / sid / "pass2.json")
-        answer = judge_fn(ref, d, _descriptions(data, sid)) if d is not None else None
-        s = scenes[sid] = scene_score(ref, d, answer, cps, margin)
+        path = draft / sid / "pass2.json"
+        d = _read(path)
+        sha = hashlib.sha256(path.read_bytes()).hexdigest() if d is not None else None
+        if d is not None and (
+            d.get("producer") == "hand" or sha == shas[sid]["sha256"] or d.get("scene") != sid
+        ):  # the reference, or a copy of it, is not a draft
+            s = scene_score(ref, None, None, cps, margin)
+            s["status"] = "not_a_draft"
+        else:
+            answer = judge_fn(ref, d, _descriptions(data, sid), n=n) if d is not None else None
+            s = scene_score(ref, d, answer, cps, margin)
+        scenes[sid] = s
+        s["draft_sha256"] = sha
         pool = [
             (k, i, v) for k in ("coverage", "claims") for i, v in sorted(s["verdicts"][k].items())
         ]
         for k, i, v in rng.sample(pool, min(SPOTS, len(pool))):
             spot.append({"scene": sid, "kind": k, "id": i, "verdict": v, "agree": None})
     run_id = now.replace(":", "")
-    out = {"run": run_id, "reference": version, "at": now, "scenes": scenes, "spot": spot,
+    out = {"run": run_id, "reference": version, "at": now, "draft": str(draft), "scenes": scenes, "spot": spot,
            "passed": bool(scenes) and all(s["passed"] for s in scenes.values())}  # fmt: skip
     folder = data / chapter / "scores"
     folder.mkdir(parents=True, exist_ok=True)

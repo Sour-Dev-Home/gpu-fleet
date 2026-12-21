@@ -36,19 +36,23 @@ reference and writes `<footage>/ch1/scores/<run-id>.json`. Stdout carries number
   descriptions for checking false claims. Its answer is JSON with enums and 1-5 numbers, schema-checked; a malformed
   answer is retried once, then the scene is reported unscored (never passed).
 - **Human spot checks:** each run picks 2 judged cues per scene at random for the maintainer to confirm or overrule in
-  the scene editor. Agreement is recorded; the judge's verdicts are trusted for the gate while agreement stays ≥ 80%.
-- **The gate:** `fleet-pass2 reference gate` exits 0 only when every reference scene passes every bar in the latest run. The
-  full-chapter run checks it first.
+  the terminal with `fleet-pass2 reference spot` (the maintainer runs it; it prints scene text, so never through an agent).
+  It reads the draft folder the run scored and refuses a draft changed since. Agreement is recorded; the judge's
+  verdicts are trusted for the gate while agreement stays ≥ 80%.
+- **The gate:** `fleet-pass2 reference gate` exits 0 only when the latest run is of the latest reference version, every
+  reference scene passes every bar, every spot check is answered (at least one exists) and agreement is ≥ 80%. Every
+  `run` without `--scene`, `--out` or not, checks it first. A draft that is hand-made, a copy of the reference, or names
+  another scene is reported `not_a_draft` and never passes.
 
 ## Facts this rests on
 
 | Fact | Where |
 |---|---|
-| Freezing copies approved scenes into a new reference version | `worker/src/fleet_worker/pass2/reference.py:62` |
-| The judge is one isolated Sonnet call per scene | `worker/src/fleet_worker/pass2/judge.py:61` |
-| A score run writes its file under `<chapter>/scores/` | `worker/src/fleet_worker/pass2/refscore.py:123` |
-| The gate reads the latest run and the spot-check agreement | `worker/src/fleet_worker/pass2/refscore.py:93` |
-| A whole-chapter `run` is refused until the gate passes | `worker/src/fleet_worker/pass2/cli.py:546` |
+| Freezing copies approved scenes into a new reference version | function `freeze`, `worker/src/fleet_worker/pass2/reference.py:72` |
+| The judge is one isolated Sonnet call per scene | function `judge`, `worker/src/fleet_worker/pass2/judge.py:61` |
+| A score run writes its file under `<chapter>/scores/` | function `score_run`, `worker/src/fleet_worker/pass2/refscore.py:127` |
+| The gate reads the latest run and the spot-check agreement | function `gate`, `worker/src/fleet_worker/pass2/refscore.py:92` |
+| A run without `--scene` is refused until the gate passes | the `run` branch of `main`, `worker/src/fleet_worker/pass2/cli.py:549` |
 
 ## Out of scope
 A new pass 2 version; chapters other than 1; sound effects (decision 4 of 2026-12-19); the mod side.

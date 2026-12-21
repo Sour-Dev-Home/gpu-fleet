@@ -401,6 +401,15 @@ def sentence_count(text: str) -> int:
 CUE_MAX = 2  # ADR 0115: a movie cue's brief is one or two short sentences
 
 
+def cue_has_fragment(text: str) -> bool:
+    """A movie cue's brief: every sentence must be a sentence. The writer and the reference scorer share this."""
+    return not all(is_sentence(x) for x in sentences(text))
+
+
+def cue_too_long(text: str) -> bool:
+    return sentence_count(text) > CUE_MAX
+
+
 def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg: dict, *,
                     draft: bool = False, partial: bool = False) -> list[dict]:  # fmt: skip
     """Everything wrong with an answer ({entries: [{id, brief, full, importance?}]}) for this skeleton; [] when it
@@ -465,9 +474,9 @@ def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg
                     out.append(_p(path, "empty", f"{eid} {k} is empty"))
                 continue
             if kind == "movie" and t == "silent" and k == "brief":
-                if not all(is_sentence(x) for x in sentences(text)):
+                if cue_has_fragment(text):
                     out.append(_p(path, "fragment", f"{eid} brief {FRAGMENT}"))
-                if sentence_count(text) > CUE_MAX:
+                if cue_too_long(text):
                     out.append(
                         _p(
                             path,
