@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -60,6 +61,58 @@ def test_a_tool_call_without_a_command_is_allowed(hook, payload):
     r = subprocess.run([sys.executable, str(HOOKS / hook)], input=json.dumps(payload), capture_output=True,
                        text=True, check=True)  # fmt: skip
     assert r.stdout == ""
+
+
+def run_hook(hook: str, payload: dict) -> str:
+    r = subprocess.run([sys.executable, str(HOOKS / hook)], input=json.dumps(payload), capture_output=True,
+                       text=True, check=True)  # fmt: skip
+    return r.stdout
+
+
+@pytest.mark.parametrize("hook", ["no_git_stash.py"])
+@pytest.mark.parametrize(
+    "tool_input",
+    [
+        None,
+        "git stash",
+        ["git stash"],
+        7,
+        {"command": None},
+        {"command": ["git", "stash"]},
+        {"command": 5},
+    ],
+)
+def test_a_tool_input_or_command_of_the_wrong_type_denies(hook, tool_input):
+    out = json.loads(run_hook(hook, {"tool_input": tool_input}))["hookSpecificOutput"]
+    assert (
+        out["permissionDecision"] == "deny" and "could not read" in out["permissionDecisionReason"]
+    )
+
+
+def test_the_stash_deny_message_says_not_to_reach_the_result_another_way():
+    out = json.loads(run_hook("no_git_stash.py", {"tool_input": {"command": "git stash"}}))
+    assert (
+        "Do not reach the same result another way"
+        in out["hookSpecificOutput"]["permissionDecisionReason"]
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git " + "-c a=b " * 20000,
+        ";" * 100000 + "a=" * 50000,
+        "a=a" * 50000 + " git stash",
+        "$s " + "= " * 50000,
+        "(" * 100000,
+        "if true; then " * 20000 + "x",
+        "git " + "--x=y " * 50000 + "log",
+    ],
+)
+def test_the_stash_guard_finishes_quickly_on_a_hostile_command(command):
+    start = time.monotonic()
+    run_hook("no_git_stash.py", {"tool_input": {"command": command}})
+    assert time.monotonic() - start < 5
 
 
 def setup(config_dir: Path, deny: tuple[str, ...], python: str) -> dict:
@@ -126,6 +179,69 @@ def test_setup_keeps_a_guard_added_by_hand_beside_its_own(tmp_path):
     ]
     assert s["permissions"]["deny"] == ["Edit(//d/Games/**)"]
     assert setup(cfg, (), "py") == s  # a second run changes nothing
+
+
+@pytest.mark.skipif(PWSH is None, reason="PowerShell 7 is not installed")
+def test_setup_removes_only_its_own_two_files_in_a_folder_named_fleet_hooks(tmp_path):
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    mine = [
+        "py C:/clone/my-fleet-hooks/mine.py",
+        "py C:/cfg/fleet-hooks/mine.py",
+        "py C:/cfg/fleet-hooks-old/no_git_stash.py",
+        "py C:/cfg/fleet-hooks/no_git_stash.py.bak",
+    ]
+    old = [
+        r'"C:\Py\python.exe" "C:\cfg\fleet-hooks\no_game_launch.py"',
+        "py /x/fleet-hooks/no_git_stash.py",
+    ]
+    hooks = [{"type": "command", "command": c} for c in [*old, *mine]]
+    (cfg / "settings.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": hooks}]}}),
+        encoding="utf-8",
+    )
+    s = setup(cfg, (), "py")
+    assert [h["command"] for h in s["hooks"]["PreToolUse"][0]["hooks"]] == mine
+
+
+@pytest.mark.skipif(PWSH is None, reason="PowerShell 7 is not installed")
+@pytest.mark.parametrize(
+    "settings, entry_kept",
+    [
+        ({"hooks": {"PreToolUse": [{"matcher": "Edit"}]}}, {"matcher": "Edit"}),
+        (
+            {"hooks": {"PreToolUse": [{"matcher": "Edit", "hooks": None}]}},
+            {"matcher": "Edit", "hooks": None},
+        ),
+        ({"hooks": None}, None),
+        ({"hooks": {"PreToolUse": None}}, None),
+        ({"permissions": None}, None),
+        ({"permissions": {"deny": None}}, None),
+    ],
+)
+def test_setup_copes_with_null_or_missing_hooks_and_permissions(tmp_path, settings, entry_kept):
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    (cfg / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    s = setup(cfg, ("/srv/saves",), "py")
+    pre = s["hooks"]["PreToolUse"]
+    assert pre[-1]["matcher"] == "Bash|PowerShell" and len(pre[-1]["hooks"]) == 2
+    if entry_kept is not None:
+        assert pre[0] == entry_kept and len(pre) == 2
+    assert s["permissions"]["deny"] == ["Edit(//srv/saves/**)", "Write(//srv/saves/**)"]
+
+
+@pytest.mark.skipif(PWSH is None, reason="PowerShell 7 is not installed")
+def test_setup_keeps_deep_settings_and_non_ascii_text(tmp_path):
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    deep: object = "leaf"
+    for _ in range(40):
+        deep = {"k": deep}
+    extra = {"deep": deep, "note": "caf\u00e9 \u30e1\u30bf\u30d5\u30a1 \U0001f600"}
+    (cfg / "settings.json").write_text(json.dumps(extra, ensure_ascii=False), encoding="utf-8")
+    s = setup(cfg, (), "py")
+    assert s["deep"] == deep and s["note"] == extra["note"]
 
 
 @pytest.mark.skipif(PWSH is None, reason="PowerShell 7 is not installed")

@@ -15,10 +15,23 @@ GIT_OPTIONS = (
     r"""|\s+--(?:git-dir|work-tree|namespace)\s+(?:"[^"]*"|'[^']*'|\S+)"""
     r"""|\s+--[\w-]+(?:=(?:"[^"]*"|'[^']*'|\S+))?)*"""
 )
+# Where a command may start: the line start, a separator or `{`, an unescaped backtick (`git stash create` in
+# backticks; an escaped one sits inside a quoted argument), or then/do/else. Then any assignments in front of it:
+# FOO=1 or FOO="a b" (shell), `s=` before a backtick, and `$s = ` (PowerShell). Every piece is bounded and starts
+# with a distinct character, so nothing backtracks badly.
+VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s;&|()"'`]*)"""
+START = (
+    r"(?:^|[;&|({\n]|(?<!\\)`|\b(?:then|do|else)\b)\s*"
+    r"(?:(?:\$?\w+=" + VALUE + r"\s+|\$?\w+=`|\$\w+\s*=\s*))*"
+)
+SUBCOMMAND = r"""["']?(?:push|save|pop|clear|create|store)\b["']?"""
 STASH = re.compile(
-    r"(?:^|[;&|(\n])\s*git"
+    START
+    + r"git(?:\.exe)?"
     + GIT_OPTIONS
-    + r"\s+stash(?=\s*$|\s*[;&|)\n]|\s+-|\s+(?:push|save|pop|clear|create|store)\b)",
+    + r"\s+stash(?=\s*$|\s*[;&|)\n`]|\s+-|\s+"
+    + SUBCOMMAND
+    + ")",
     re.MULTILINE,
 )
 
@@ -40,10 +53,18 @@ def main() -> None:
         payload, dict
     ):  # fail closed: a guard that cannot read the call must not wave it through
         return deny("hook could not read the tool call")
-    tool_input = payload.get("tool_input")
-    command = tool_input.get("command") if isinstance(tool_input, dict) else None
-    if not isinstance(command, str) or not STASH.search(command):
-        return  # no shell command (another tool), or nothing that writes the stash
+    if "tool_input" not in payload:
+        return  # no tool input at all: nothing to check
+    tool_input = payload["tool_input"]
+    if not isinstance(tool_input, dict):
+        return deny("hook could not read the tool call (tool_input is not an object)")
+    if "command" not in tool_input:
+        return  # not a shell command (another tool)
+    command = tool_input["command"]
+    if not isinstance(command, str):
+        return deny("hook could not read the tool call (command is not a string)")
+    if not STASH.search(command):
+        return  # nothing that writes the stash
     deny(
         "git stash push/save/pop/clear/create/store and bare git stash are blocked (shared stash stack). Set work "
         "aside with a temporary WIP commit. Do not reach the same result another way. git stash "

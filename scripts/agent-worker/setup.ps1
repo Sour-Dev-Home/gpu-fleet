@@ -44,12 +44,14 @@ $settings = if (Test-Path -LiteralPath $settingsPath) {
     Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json -AsHashtable
 } else { $null }
 if ($null -eq $settings) { $settings = [ordered]@{} }
-if (-not $settings.Contains('hooks')) { $settings['hooks'] = [ordered]@{} }
-# Take out this script's own commands only: a guard added by hand to the same entry stays (heavy_guard, ADR 0130)
+if ($null -eq $settings['hooks']) { $settings['hooks'] = [ordered]@{} }
+# Take out this script's own two files only, in a folder named exactly fleet-hooks (either slash, any Python or
+# config path): a guard added by hand to the same entry stays (heavy_guard, ADR 0130), and so does my-fleet-hooks/x.py
+$ownCommand = '(?<![\w.-])fleet-hooks[\\/](?:' + (($names | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')(?![\w.])'
 $kept = @(foreach ($entry in @($settings['hooks']['PreToolUse'])) {
     if (-not $entry) { continue }
-    $all = @($entry['hooks'])
-    $others = @($all | Where-Object { "$($_['command'])" -notlike '*fleet-hooks*' })
+    $all = @($entry['hooks'] | Where-Object { $_ })  # an entry without hooks, or with hooks: null, stays as it was
+    $others = @($all | Where-Object { "$($_['command'])" -notmatch $ownCommand })
     if ($others.Count -eq $all.Count) { $entry; continue }
     if ($others.Count -gt 0) { $entry['hooks'] = $others; $entry }
 })
@@ -58,11 +60,11 @@ $commands = @(foreach ($n in $names) {
 })
 $settings['hooks']['PreToolUse'] = @($kept) + @([ordered]@{ matcher = 'Bash|PowerShell'; hooks = $commands })
 
-if (-not $settings.Contains('permissions')) { $settings['permissions'] = [ordered]@{} }
+if ($null -eq $settings['permissions']) { $settings['permissions'] = [ordered]@{} }
 $deny = [System.Collections.Generic.List[string]]::new()
 foreach ($r in @($settings['permissions']['deny'])) { if ($r) { $deny.Add($r) } }
 foreach ($r in $rules) { if (-not $deny.Contains($r)) { $deny.Add($r) } }
 $settings['permissions']['deny'] = @($deny)
 
-$settings | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $settingsPath -Encoding utf8NoBOM
+$settings | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $settingsPath -Encoding utf8NoBOM
 Write-Host "fleet agent guards registered in $settingsPath"
