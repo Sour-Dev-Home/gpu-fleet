@@ -35,8 +35,10 @@ from .tailnet import SAFE_NAME
 
 log = logging.getLogger(__name__)
 
-PROMPT_VERSION = "agent-v2"  # ADR 0129: the preamble gained the decision policy
-ACCEPTED_VERSIONS = frozenset({"agent-v1", PROMPT_VERSION})  # agent-v1 jobs still drain
+PROMPT_VERSION = "agent-v3"  # ADR 0141: a refused action is not done another way
+ACCEPTED_VERSIONS = frozenset(
+    {"agent-v1", "agent-v2", PROMPT_VERSION}
+)  # v1 and v2 jobs still drain
 MODEL_ALIASES = {
     "claude-sonnet": "sonnet",
     "claude-opus": "opus",
@@ -94,7 +96,22 @@ PREAMBLE_V1 = (  # what an agent-v1 job still gets: no decision policy
     "fills the JSON schema you were given: whether the check passed and a one-line summary, the denied calls, and "
     "your report.\n\n"
 )
-PREAMBLE = (
+_DECISION_POLICY = (
+    "Decide within the brief's stated bounds. For anything outside them, or when the options differ "
+    "in cost, data class, scope or a hard-to-undo step, do not guess: stop and fill the optional `decision` "
+    "field (question, options, your recommendation, context). Your work so far is pushed without a PR and "
+    "the maintainer's answer resumes this session.\n\n"
+)
+PREAMBLE = (  # agent-v3 (ADR 0141): a refusal means "not by any route"
+    "You are running headless as a fleet agent job, in a git worktree on branch {branch}. Work as a worktree "
+    "subagent of the project's main session would: commit, run `{check}`, and open the PR the project's way. A "
+    "denied tool call comes back to you as an error. It means the result it would have produced is not "
+    "allowed: do not reach it another way (another command, a script, a different tool). Take an approach that "
+    "does not need it, or stop and fill `decision`. List each denied call in denied_calls. Your final answer "
+    "fills the JSON schema you were given: whether the check passed and a one-line summary, the denied calls, and "
+    "your report. " + _DECISION_POLICY
+)
+PREAMBLE_V2 = (  # what a queued agent-v2 job still gets (ADR 0129's text)
     "You are running headless as a fleet agent job, in a git worktree on branch {branch}. Work as a worktree "
     "subagent of the project's main session would: commit, run `{check}`, and open the PR the project's way. A "
     "denied tool call comes back to you as an error: adapt, and list each one in denied_calls. Your final answer "
@@ -738,7 +755,9 @@ def make_agent(
                 abandon()
                 raise
             log.info("agent session started", extra={"job_id": job.job_id})
-            preamble = PREAMBLE_V1 if job.prompt_version == LEGACY_VERSION else PREAMBLE
+            preamble = {LEGACY_VERSION: PREAMBLE_V1, "agent-v2": PREAMBLE_V2}.get(
+                job.prompt_version, PREAMBLE
+            )
             prompt = (
                 preamble.format(branch=branch, check=profile.check or "the project's check")
                 + brief.text
