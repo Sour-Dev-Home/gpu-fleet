@@ -33,9 +33,13 @@ def run_env(tmp_path, monkeypatch):
     return asked
 
 
-def _args(tmp_path):
+def _args_without_scene(tmp_path):
     return ["run", "--writer", "local", "--data", str(tmp_path / "data"), "--chapter", "ch1",
-            "--table", str(tmp_path / "table"), "--scene", "ch1-s002"]  # fmt: skip
+            "--table", str(tmp_path / "table")]  # fmt: skip
+
+
+def _args(tmp_path):
+    return [*_args_without_scene(tmp_path), "--scene", "ch1-s002"]
 
 
 def _inp(tmp_path):
@@ -117,10 +121,32 @@ def test_an_out_run_without_scene_still_skips_a_scene_hand_made_in_data(
     path, raw = _hand_made_in_data(tmp_path)
     monkeypatch.setattr("fleet_worker.pass2.refscore.gate", lambda data, chapter: (True, "ok"))
     out = tmp_path / "trial"
-    args = [a for a in _args(tmp_path)[:-2]] + ["--out", str(out)]
+    args = [*_args_without_scene(tmp_path), "--out", str(out)]
     assert cli.main(args) == 0
     assert not (out / "ch1-s002" / "pass2.json").exists()
     assert path.read_bytes() == raw
+
+
+def test_a_named_scene_hand_made_in_out_itself_is_kept_not_redrafted(tmp_path, run_env, capsys):
+    out = tmp_path / "trial"
+    (out / "ch1-s002").mkdir(parents=True)
+    path = out / "ch1-s002" / "pass2.json"
+    raw = json.dumps({"schema": "pass2-v2", "producer": "hand", "entries": []}).encode()
+    path.write_bytes(raw)
+    assert cli.main([*_args(tmp_path), "--out", str(out)]) == 0
+    assert run_env == [] and path.read_bytes() == raw
+    assert "ch1-s002: hand made by hand" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("form", ["absolute", "relative"])
+def test_out_equal_to_data_with_a_named_scene_never_overwrites_a_hand_made_scene(
+    tmp_path, run_env, monkeypatch, form
+):
+    path, raw = _hand_made_in_data(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    out = str(tmp_path / "data") if form == "absolute" else "data"
+    assert cli.main([*_args(tmp_path), "--out", out]) == 0
+    assert run_env == [] and path.read_bytes() == raw
 
 
 def test_a_named_scene_run_without_out_never_overwrites_a_hand_made_scene(tmp_path, run_env):
