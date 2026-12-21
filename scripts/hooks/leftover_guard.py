@@ -172,7 +172,8 @@ def adopt(path: str, lock_pid: int | None, procs: list[dict], me: int, git) -> t
     """ADR 0138: the main session takes over a subagent worktree it runs work in, by locking it with its own Claude
     Code's pid, the way Claude Code locks a running subagent's. Then decide_main counts its processes as owned until
     that Claude Code exits. `git(args)` returns (returncode, stderr). Returns (exit code, message)."""
-    if not Path(path).name.lower().startswith("agent-"):
+    # the last part by hand: Path().name reads a whole C:\ path as one name off Windows
+    if not _norm(path).rsplit("\\", 1)[-1].startswith("agent-"):
         return 1, f"not a subagent worktree (agent-*), so the guard never checks it: {path}"
     mine = session_pid(procs, me)
     if mine is None:
