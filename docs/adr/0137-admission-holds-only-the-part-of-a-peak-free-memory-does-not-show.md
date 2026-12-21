@@ -1,6 +1,6 @@
 # 0137. Admission holds only the part of a running job's peak that free memory does not already show
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-21)
 **Date:** 2026-12-21
 **Amends:** [0130](0130-agent-workers-take-as-many-jobs-as-memory-and-dependencies-allow.md) (the unreached-peak rule)
 

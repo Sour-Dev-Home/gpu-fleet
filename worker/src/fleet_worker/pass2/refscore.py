@@ -70,6 +70,16 @@ def _read(path: Path) -> dict | None:
     return doc if isinstance(doc, dict) else None
 
 
+def _read_hashed(path: Path) -> tuple[dict | None, str | None]:
+    """One read: the hash and the parsed document come from the same bytes."""
+    try:
+        raw = path.read_bytes()
+        doc = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError):
+        return None, None
+    return (doc, hashlib.sha256(raw).hexdigest()) if isinstance(doc, dict) else (None, None)
+
+
 TRUST = 0.80
 
 
@@ -84,8 +94,11 @@ def latest_run(data: Path, chapter: str) -> dict | None:
 
 
 def agreement(data: Path, chapter: str) -> float | None:
-    answers = [s["agree"] for p in _runs(data, chapter) for s in (_read(p) or {}).get("spot", [])
-               if isinstance(s.get("agree"), bool)]  # fmt: skip
+    """Trust is about the judge, so answers pool across reference versions but only within the current judge
+    version; a run file without the field was written by judge-v1 (ADR 0134)."""
+    docs = (_read(p) or {} for p in _runs(data, chapter))
+    answers = [s["agree"] for d in docs if d.get("judge", "judge-v1") == judge.VERSION
+               for s in d.get("spot", []) if isinstance(s.get("agree"), bool)]  # fmt: skip
     return round(sum(answers) / len(answers), 4) if answers else None
 
 
@@ -98,6 +111,8 @@ def gate(data: Path, chapter: str) -> tuple[bool, str]:
         return False, "reference changed since the latest run"
     if not last.get("passed"):
         return False, "latest run not passed"
+    if last.get("judge", "judge-v1") != judge.VERSION:
+        return False, "latest run scored by an older judge; score again"
     if any(s.get("agree") is None for s in last.get("spot", [])):
         return False, "spot checks unanswered"
     a = agreement(data, chapter)
@@ -133,9 +148,7 @@ def score_run(data: Path, chapter: str, draft: Path, now: str, cps: float, margi
     shas = reference._manifest(data, chapter, version)["scenes"]
     scenes, spot = {}, []
     for sid, ref in sorted(refs.items()):
-        path = draft / sid / "pass2.json"
-        d = _read(path)
-        sha = hashlib.sha256(path.read_bytes()).hexdigest() if d is not None else None
+        d, sha = _read_hashed(draft / sid / "pass2.json")
         if d is not None and (
             d.get("producer") == "hand" or sha == shas[sid]["sha256"] or d.get("scene") != sid
         ):  # the reference, or a copy of it, is not a draft
@@ -152,7 +165,8 @@ def score_run(data: Path, chapter: str, draft: Path, now: str, cps: float, margi
         for k, i, v in rng.sample(pool, min(SPOTS, len(pool))):
             spot.append({"scene": sid, "kind": k, "id": i, "verdict": v, "agree": None})
     run_id = now.replace(":", "")
-    out = {"run": run_id, "reference": version, "at": now, "draft": str(draft), "scenes": scenes, "spot": spot,
+    out = {"run": run_id, "reference": version, "judge": judge.VERSION, "at": now,
+           "draft": str(draft.resolve()), "scenes": scenes, "spot": spot,
            "passed": bool(scenes) and all(s["passed"] for s in scenes.values())}  # fmt: skip
     folder = data / chapter / "scores"
     folder.mkdir(parents=True, exist_ok=True)
