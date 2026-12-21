@@ -41,18 +41,13 @@ SubagentStop entry stays, at 0.6 s a stop, in case a later Claude Code acts on i
 - The user-level settings gain a `Stop` entry running the same script.
 
 ## Trade-offs
-- The lock stands in for ownership. It relies on Claude Code's lock format and on its dropping the lock when a
-  subagent ends; if either changes, a running subagent can be flagged (seen as a block naming a builder's own tests)
-  or a leak missed. The format is pinned by a test of the parser, not of Claude Code itself.
-- A lock pid counts as live only if its process is named `claude*`, which holds for the native Windows install used
-  here. An npm install (`node`) or a native Linux install (a versioned file name) would make every running subagent
-  look unowned; this hook is installed only on this Windows machine.
-- A tool that deliberately detaches a long job and expects it to outlive its subagent is flagged; the block's text
-  lets the session say why one must keep running.
-- Only `agent-*` worktrees are checked, so a leak from the main session's own named worktrees is not. Those processes
-  are the main session's own, and a check over every worktree would also flag the maintainer's own running servers.
-- A process that has a worktree only as its working directory, with no path in its command line, is still not seen
-  (the CIM limit 0132 records).
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| The worktree's git lock says whether its subagent runs | Process ancestry; tracking each subagent's process tree | Relies on Claude Code's lock format and on its dropping the lock at the end (pinned by a parser test, not by Claude Code); a change flags a running builder's tests or misses a leak | A block names a running builder's own processes |
+| A lock pid is live only if its process is named `claude*` | Also accepting `node` | An npm or native Linux install would make every running subagent look unowned; installed only on this Windows machine | The hook is installed elsewhere |
+| Caught at the main session's next stop | At the subagent's own stop (0132, not enforced on hand-back) | Leftovers live for minutes, until the session's turn ends | Claude Code acts on SubagentStop blocks on hand-back |
+| Only `agent-*` worktrees | Every worktree | A leak from the main session's own named worktrees is not caught; checking them would flag the maintainer's own servers | Such a leak is found |
+| Match by path in exe or command line | Read each process's working directory | A process with the worktree only as its cwd is missed (the CIM limit 0132 records); a deliberately detached long job is flagged, and the session says why it keeps running | A leftover slips through this way |
 
 ## Alternatives considered
 - **A systemMessage from SubagentStop** shows the leak to the user, but not to the session that can stop it, and
