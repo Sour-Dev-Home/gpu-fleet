@@ -391,7 +391,7 @@ def test_cleanup_keeps_a_decision_worktree_for_seven_days_like_a_failed_attempt(
     assert not (env / "wt" / "agent-q").exists()
 
 
-def seeded(env, monkeypatch, mode, gh=None, stop=None):
+def seeded(env, monkeypatch, mode, gh=None, stop=None, **profile):
     """A profile with one seed file the fake agent force-adds to its commit (ADR 0140); a bare origin to push to.
     The PR stop is a stub that asks nothing (never the real gh, which depends on GH_REPO and the login); a test of
     the stop itself passes `gh`, a subprocess.run stand-in the real gh_stop_pr then runs through."""
@@ -403,7 +403,7 @@ def seeded(env, monkeypatch, mode, gh=None, stop=None):
         monkeypatch.setattr(github.subprocess, "run", gh)
         stop = github.gh_stop_pr
     runner, repo, _ = make_runner(
-        env, monkeypatch, mode=mode, seed_files=["secret.txt"], pr_stop=stop
+        env, monkeypatch, mode=mode, seed_files=["secret.txt"], pr_stop=stop, **profile
     )
     remote = with_remote(env, repo)
     (repo / ".gitignore").write_text("secret.txt\n", encoding="utf-8")

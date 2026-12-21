@@ -8,6 +8,7 @@
   usage-limit-once as usage-limit when started with --session-id; as ok when resumed (--resume)
   crash            exit 3, nothing on stdout
   hang             sleep for 10 minutes
+  commit-then-hang commit a file, leave notes.md uncommitted, then sleep for 10 minutes (ADR 0142)
 
 With FAKE_CLAUDE_RECORD set, appends one JSON line per call: args, stdin, cwd, CLAUDE_CONFIG_DIR and the names of any
 FLEET_* variables it can see."""
@@ -90,6 +91,15 @@ def commit_then_remove():
 
 n = len(list(Path(".").glob("agent-*.txt")))
 Path(f"agent-{n}.txt").write_text("work\n", encoding="utf-8")
+if mode == "commit-then-hang":
+    # ADR 0142: one commit, one uncommitted file, then work that outlasts the time limit
+    subprocess.run(["git", "add", f"agent-{n}.txt"], check=True)
+    if os.environ.get("FAKE_CLAUDE_FORCE_ADD"):
+        subprocess.run(["git", "add", "-f", os.environ["FAKE_CLAUDE_FORCE_ADD"]], check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "wip: fake agent work"], check=True)
+    Path("notes.md").write_text("found something\n", encoding="utf-8")
+    time.sleep(600)
+    sys.exit(0)
 if mode in ("decision", "bad-decision"):
     # the agent commits one file and leaves another uncommitted, then stops to ask
     subprocess.run(["git", "add", f"agent-{n}.txt"], check=True)

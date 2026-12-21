@@ -501,6 +501,10 @@ def _handback(job: Job, brief: Brief, profile: Profile, doc: dict, path: Path, s
     }
     if outcome == "needs_decision":
         out["decision"], out["pushed"] = decision, pushed
+    elif outcome == "failed" and reason == "timeout":
+        out["pushed"] = (
+            pushed  # ADR 0142: whether the branch's commits reached origin at the time limit
+        )
     if stop_tried:
         # ADR 0140: the worker tried to stop the job's PR (a seed, or a seed check that could not run). true: gh says
         # no PR of the branch is open, merged or set to auto-merge; false: one still is; null: gh could not tell, so
@@ -849,6 +853,21 @@ def make_agent(
                 "Its contents must not merge.",
             )
 
+        def failed_with(e: JobFailed) -> bytes:
+            """The failure hand-back. At the time limit (ADR 0142; claude's process tree is already stopped) the
+            seed check comes first, as for any push of the worker's; then the branch's existing commits are pushed,
+            without a PR and without committing what the agent left uncommitted. A push that fails changes nothing."""
+            if e.reason != "timeout":
+                return finish("failed", e.reason)
+            if (stopped := seed_hand_back()) is not None:
+                return stopped
+            pushed = worktree.push_commits(path, branch, base)
+            if not pushed:
+                log.warning(
+                    "agent commits not pushed at the time limit", extra={"job_id": job.job_id}
+                )
+            return finish("failed", e.reason, pushed=pushed)
+
         def work() -> bytes:
             # Spec failure table: from here a failure completes the job with a failure hand-back, so it is not rerun
             # on a new branch (each able to open a PR) and a follow-up can resume the session. Two exceptions fail it
@@ -865,7 +884,7 @@ def make_agent(
             except UsageLimitExceeded:
                 raise  # the attempt stays recorded with its worktree; cleanup takes it after 7 days without a PR
             except JobFailed as e:
-                return finish("failed", e.reason)
+                return failed_with(e)
             if (stopped := seed_hand_back()) is not None:
                 return stopped
             decision = None
@@ -931,7 +950,7 @@ def make_agent(
             except UsageLimitExceeded:
                 raise
             except JobFailed as e:
-                return finish("failed", e.reason)
+                return failed_with(e)
             if (
                 stopped := seed_hand_back()
             ) is not None:  # the resumed agent may have committed one

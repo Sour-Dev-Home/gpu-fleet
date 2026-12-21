@@ -227,6 +227,20 @@ def save_and_push(
         return False
 
 
+def push_commits(path: Path, branch: str | None, base: str | None = None) -> bool:
+    """ADR 0142, a job stopped at its time limit: push the branch's existing commits and nothing else. Unlike
+    save_and_push, nothing is staged or committed, so an edit the agent left half-done stays in the worktree for the
+    follow-up. The caller has run the seed check. False when there is nothing to push (HEAD is still the base: no
+    empty branch is created) or the push failed; bounded by git's timeout and never raises."""
+    try:
+        if base and head(path) == base:
+            return False
+        target = f"HEAD:refs/heads/{branch}" if branch else "HEAD"
+        return _git("-C", str(path), "push", "--quiet", "origin", target).returncode == 0
+    except (JobFailed, OSError):  # a git timeout, or git itself missing
+        return False
+
+
 def remove(repo: Path, path: Path) -> bool:
     """Remove a worktree; its branch stays."""
     return _git("-C", str(repo), "worktree", "remove", "--force", str(path)).returncode == 0
