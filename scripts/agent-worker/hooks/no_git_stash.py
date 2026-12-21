@@ -6,8 +6,8 @@ hook cannot parse is denied (fail closed). Wrappers (bash -c, pwsh -c) are best-
 no_git_stash.cases.json.
 
 How it reads a command: one pass over the text (no regex over the whole command, no recursion) cuts it into command
-segments and words; each segment is then checked on its own. Single quotes, quoted heredocs and PowerShell
-here-strings are literal; inside double quotes only `$(` and (Bash) a backtick start a command."""
+segments and words; each segment is then checked on its own. Single quotes, comments, heredoc bodies and PowerShell
+here-strings are text; inside double quotes only `$(` and (Bash) a backtick start a command."""
 
 import json
 import re
@@ -21,8 +21,8 @@ PS_ASSIGN = re.compile(r"(?:\[[\w.]+\])*\$[\w:.]+\+?=(.*)", re.DOTALL)  # [strin
 PS_VARIABLE = re.compile(r"(?:\[[\w.]+\])*\$[\w:.]+")  # `$s` of `$s = x`
 REDIRECT = re.compile(r"\d*[<>]|&>")
 HEREDOC = re.compile(
-    r"<<-?\s*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\(\w+))"
-)  # a quoted tag: the body is literal
+    r"<<-?[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z_]\w*))"
+)  # the body is text, quoted tag or not (a `$(...)` in an unquoted body is not looked at); a letter, so not 1<<2
 
 
 def writes_stash_in(words: list[str]) -> bool:
@@ -101,6 +101,11 @@ def writes_stash(text: str, tool: str = "") -> bool:
             end = text.find("\n'@" if c == "@" else "'", i)
             word.append(text[i : end if end >= 0 else n])
             i = n if end < 0 else end + (3 if c == "@" else 1)
+        elif (
+            c == "#" and not word
+        ):  # a comment, to the end of the line: its apostrophes open nothing
+            end = text.find("\n", i)
+            i = n if end < 0 else end
         elif c == '"':
             word.append("")
             stack.append(("dq", words, word))

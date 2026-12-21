@@ -67,5 +67,11 @@
   ["allow", "git stash apply 2>&1"],
   ["allow", "grep -rn 'git stash' docs"],
   ["allow", "git checkout stash"],
-  ["allow", "git -C stash status"]
+  ["allow", "git -C stash status"],
+  ["deny", "# don't lose work\ngit stash"],
+  ["deny", "ls # it's fine\ngit stash pop"],
+  ["allow", "ls # then git stash; git stash pop"],
+  ["deny", "echo a#b; git stash"],
+  ["deny", "cat <<EOF\nit's\nEOF\ngit stash", "Bash"],
+  ["allow", "gh pr create --body-file - <<EOF\nit's\ngit stash pop\nEOF", "Bash"]
 ]
