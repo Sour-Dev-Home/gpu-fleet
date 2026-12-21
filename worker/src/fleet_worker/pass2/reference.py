@@ -5,6 +5,7 @@ the footage folder. Errors carry ids and codes only."""
 import hashlib
 import json
 import re
+import shutil
 from pathlib import Path
 
 VERSION = re.compile(r"v([1-9][0-9]{0,3})")
@@ -29,9 +30,15 @@ def latest(data: Path, chapter: str) -> str | None:
 
 
 def _manifest(data: Path, chapter: str, version: str) -> dict:
-    return json.loads(
-        (_root(data, chapter) / version / "manifest.json").read_text(encoding="utf-8")
-    )
+    try:
+        m = json.loads(
+            (_root(data, chapter) / version / "manifest.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        raise RefError(f"manifest_unreadable:{version}") from None
+    if not isinstance(m, dict) or not isinstance(m.get("scenes"), dict):
+        raise RefError(f"manifest_unreadable:{version}")
+    return m
 
 
 def freeze(data: Path, chapter: str, scenes: list[str], now: str) -> str:
@@ -55,11 +62,19 @@ def freeze(data: Path, chapter: str, scenes: list[str], now: str) -> str:
         raise RefError(f"unchanged:{prev}")
     version = f"v{int(prev[1:]) + 1}" if prev else "v1"
     out = _root(data, chapter) / version
-    out.mkdir(parents=True)  # exist_ok=False: a version is never written twice
-    for sid, raw in raws.items():
-        (out / f"{sid}.json").write_bytes(raw)
-    manifest = {"version": version, "chapter": chapter, "frozen_at": now, "scenes": entry}
-    (out / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+    # Write beside the final name and rename once complete, so a crash never leaves a half version.
+    tmp = _root(data, chapter) / f".tmp-{version}"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    try:
+        for sid, raw in raws.items():
+            (tmp / f"{sid}.json").write_bytes(raw)
+        manifest = {"version": version, "chapter": chapter, "frozen_at": now, "scenes": entry}
+        (tmp / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+        tmp.rename(out)  # fails if out exists: a version is never written twice
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
     return version
 
 
@@ -67,11 +82,16 @@ def load(data: Path, chapter: str, version: str | None = None) -> dict[str, dict
     version = version or latest(data, chapter)
     if version is None:
         raise RefError("no_reference")
+    if not VERSION.fullmatch(version):
+        raise RefError("bad_version")
     root = _root(data, chapter) / version
     out = {}
     for sid, meta in _manifest(data, chapter, version)["scenes"].items():
-        raw = (root / f"{sid}.json").read_bytes()
-        if hashlib.sha256(raw).hexdigest() != meta["sha256"]:
+        try:
+            raw = (root / f"{sid}.json").read_bytes()
+        except OSError:
+            raise RefError(f"reference_missing:{sid}") from None
+        if hashlib.sha256(raw).hexdigest() != meta.get("sha256"):
             raise RefError(f"reference_changed:{sid}")
         out[sid] = json.loads(raw)
     return out

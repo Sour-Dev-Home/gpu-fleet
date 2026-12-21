@@ -90,3 +90,66 @@ def test_freeze_cli_prints_the_version_only(tmp_path, capsys):
     )
     out = capsys.readouterr().out
     assert "v1" in out and "bridge" not in out
+
+
+def test_a_crash_while_writing_leaves_no_half_version(tmp_path, monkeypatch):
+    _scene(tmp_path, "ch1-s001")
+
+    def boom(self, *a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_text", boom)
+    with pytest.raises(OSError):
+        reference.freeze(tmp_path, "ch1", ["ch1-s001"], "t")
+    monkeypatch.undo()
+    assert reference.latest(tmp_path, "ch1") is None
+    assert reference.freeze(tmp_path, "ch1", ["ch1-s001"], "t") == "v1"
+
+
+def test_a_missing_manifest_is_a_coded_error(tmp_path):
+    _scene(tmp_path, "ch1-s001")
+    reference.freeze(tmp_path, "ch1", ["ch1-s001"], "t")
+    (tmp_path / "ch1/reference/v1/manifest.json").unlink()
+    with pytest.raises(reference.RefError, match="manifest_unreadable:v1"):
+        reference.load(tmp_path, "ch1", "v1")
+
+
+def test_a_corrupt_manifest_is_a_coded_error(tmp_path):
+    _scene(tmp_path, "ch1-s001")
+    reference.freeze(tmp_path, "ch1", ["ch1-s001"], "t")
+    (tmp_path / "ch1/reference/v1/manifest.json").write_text("{nope", encoding="utf-8")
+    with pytest.raises(reference.RefError, match="manifest_unreadable:v1"):
+        reference.load(tmp_path, "ch1")
+
+
+def test_a_missing_scene_file_is_a_coded_error(tmp_path):
+    _scene(tmp_path, "ch1-s001")
+    reference.freeze(tmp_path, "ch1", ["ch1-s001"], "t")
+    (tmp_path / "ch1/reference/v1/ch1-s001.json").unlink()
+    with pytest.raises(reference.RefError, match="reference_missing:ch1-s001"):
+        reference.load(tmp_path, "ch1")
+
+
+def test_load_refuses_a_version_that_escapes_the_reference_folder(tmp_path):
+    with pytest.raises(reference.RefError, match="bad_version"):
+        reference.load(tmp_path, "ch1", "../..")
+
+
+def test_the_cli_reports_a_broken_reference_as_a_code_not_a_traceback(tmp_path, capsys):
+    from fleet_worker.pass2 import cli
+
+    _scene(tmp_path, "ch1-s001")
+    reference.freeze(tmp_path, "ch1", ["ch1-s001"], "t")
+    (tmp_path / "ch1/reference/v1/manifest.json").write_text("{nope", encoding="utf-8")
+    args = [
+        "reference",
+        "freeze",
+        "--data",
+        str(tmp_path),
+        "--chapter",
+        "ch1",
+        "--scene",
+        "ch1-s001",
+    ]
+    assert cli.main(args) == 1
+    assert "manifest_unreadable:v1" in capsys.readouterr().err
