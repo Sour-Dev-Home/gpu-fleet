@@ -24,6 +24,9 @@ this one route.
 2. The prompt version becomes `agent-v3`, on the broker and the worker. The worker still accepts `agent-v2` and
    `agent-v1` jobs while queued ones drain, as ADR 0129 did.
 3. A test pins the sentence's key words ("do not reach it another way") in the preamble.
+4. A follow-up prompt of an `agent-v3` job carries the same sentence, from the same constant, between the follow-up
+   note and the message: the resumed session may have started under the old wording. Follow-ups of `agent-v2` and
+   `agent-v1` jobs are unchanged, byte for byte.
 
 ## Consequences
 - Some jobs that would have found a harmless way around a denial now stop for a decision instead, which costs a

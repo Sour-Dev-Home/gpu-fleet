@@ -1558,9 +1558,11 @@ resumed is `failed: bad_output`. An `agent-v1` job (queued before the upgrade) g
 if any, is ignored. An `agent-v2` job gets ADR 0129's preamble ("adapt"); `agent-v3` (ADR 0141) says a denied call
 is not to be reached another way. A job that hits its time limit is still `failed: timeout`, and (ADR 0142) its
 hand-back now has `pushed`: `true` when the branch's existing commits were pushed (no PR; uncommitted edits stay in the
-worktree, uncommitted), `false` when there was nothing to push (no commit past the base) or the push failed, so the
-commits are only on the laptop. A branch with a seed file, or one whose seed check cannot run, is not pushed and ends as
-for any seed (`bad_input`, no `pushed`). A malformed `decision` (wrong type, over a length cap, 0 or more than 6 options) comes
+worktree, uncommitted), `false` when there was nothing to push (no commit past the base), the push failed, or the
+branch has an open PR or gh could not say (half-done commits must not land on a PR with auto-merge on), so the
+commits are only on the laptop and a follow-up resumes them. The branch is resolved once to a commit, and that commit is
+scanned for seeds and pushed. A branch with a seed file, or one whose seed check cannot run, is not pushed and ends as
+for any seed (`bad_input`, no `pushed`). A follow-up of an `agent-v3` job carries the same sentence as the preamble. A malformed `decision` (wrong type, over a length cap, 0 or more than 6 options) comes
 back as `failed: bad_output`. To see whether the policy line needs tightening, count `needs_decision` hand-backs per
 profile: `fleet-agent list --json` and filter on `outcome`.
 

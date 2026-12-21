@@ -184,3 +184,22 @@ def test_cleanup_carries_on_past_a_worktree_it_cannot_remove(env, monkeypatch, c
         "agent-x"
     ]
     assert str(env) not in caplog.text  # the job id, never a path
+
+
+@pytest.mark.parametrize("version", ["agent-v1", "agent-v2"])
+def test_a_follow_up_of_an_older_version_keeps_its_prompt_byte_for_byte(env, monkeypatch, version):
+    runner, _repo, base = make_runner(env, monkeypatch)
+    run(runner, brief_bytes(base), job_id="agent-q", prompt_version=version)
+    run(runner, follow_up("agent-q", "more"), job_id="agent-r", prompt_version=version)
+    assert calls(env)[1]["stdin"] == agent_runner.FOLLOW_UP_NOTE + "more"
+
+
+def test_a_follow_up_of_an_agent_v3_job_carries_the_refusal_rule(env, monkeypatch):
+    # ADR 0141: its session may have started under the old "adapt" wording
+    runner, _repo, base = make_runner(env, monkeypatch)
+    run(runner, brief_bytes(base), job_id="agent-q", prompt_version="agent-v3")
+    run(runner, follow_up("agent-q", "more"), job_id="agent-r", prompt_version="agent-v3")
+    stdin = calls(env)[1]["stdin"]
+    assert "do not reach it another way" in stdin
+    assert stdin == agent_runner.FOLLOW_UP_NOTE + agent_runner.REFUSAL_RULE + "\n\n" + "more"
+    assert agent_runner.REFUSAL_RULE in agent_runner.PREAMBLE  # one sentence, one constant

@@ -22,7 +22,8 @@ def delivered(wt, branch):
 
 
 def make_runner(tmp_path, monkeypatch, mode="ok", **profile):
-    return _make_runner(tmp_path, monkeypatch, mode=mode, pr_lookup=delivered, **profile)
+    profile.setdefault("pr_lookup", delivered)
+    return _make_runner(tmp_path, monkeypatch, mode=mode, **profile)
 
 
 DECISION = {
