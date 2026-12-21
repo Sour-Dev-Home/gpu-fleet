@@ -154,7 +154,7 @@ def test_a_hot_reload_mid_job_does_not_change_that_jobs_commands(env, monkeypatc
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
     repo, base = make_repo(env)
     path = write_profiles(env / "profiles.json", repo, env, after_job=[[*OK, "old"]])
-    runner = make_agent(ProfileSource(path), pr_lookup=lambda wt: PR, worker_name="laptop")
+    runner = make_agent(ProfileSource(path), pr_lookup=lambda wt, branch: PR, worker_name="laptop")
     spy = Spy(monkeypatch)
     real_hand = agent_runner._handback
 

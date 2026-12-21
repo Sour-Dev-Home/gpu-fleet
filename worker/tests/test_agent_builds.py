@@ -90,7 +90,7 @@ def make(env, monkeypatch, builds_doc):
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
     repo, base = make_repo(env)
     profiles = load_profiles(write_profiles(env / "profiles.json", repo, env, builds=builds_doc))
-    return make_agent(profiles, pr_lookup=lambda wt: PR, worker_name="laptop"), base
+    return make_agent(profiles, pr_lookup=lambda wt, branch: PR, worker_name="laptop"), base
 
 
 def test_the_runner_holds_its_builds(env, monkeypatch):

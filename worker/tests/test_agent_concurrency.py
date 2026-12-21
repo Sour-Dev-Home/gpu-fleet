@@ -180,7 +180,9 @@ def test_the_clean_up_is_skipped_while_another_job_is_leased_even_before_it_star
     repo, base = make_repo(env)
     profiles = load_profiles(write_profiles(env / "profiles.json", repo, env, after_job=[OK]))
     adm = Admission(lambda: profiles, free=lambda: 10**6, costs={}, machine="m")
-    runner = make_agent(profiles, pr_lookup=lambda wt: PR, worker_name="laptop", admission=adm)
+    runner = make_agent(
+        profiles, pr_lookup=lambda wt, branch: PR, worker_name="laptop", admission=adm
+    )
     spy = Spy(monkeypatch)
     first, second = "agent-0001", "agent-0002"
     adm.begin(first)
@@ -239,7 +241,9 @@ def test_the_runner_tells_the_admission_about_the_peak_and_the_checks(
         costs={"steps": {"heavy": {"cost_mb": 3000}}},
         machine="m",
     )
-    runner = make_agent(profiles, pr_lookup=lambda wt: PR, worker_name="laptop", admission=adm)
+    runner = make_agent(
+        profiles, pr_lookup=lambda wt, branch: PR, worker_name="laptop", admission=adm
+    )
     adm.begin("agent-0001")
     assert adm.unreached_mb() == 3250
     run_job(runner, brief_bytes(base), "agent-0001")

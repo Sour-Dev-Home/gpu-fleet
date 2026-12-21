@@ -225,7 +225,7 @@ def runner_for(tmp_path, monkeypatch, prs):
     other = origin_for(repo, tmp_path)
     profiles = load_profiles(write_profiles(tmp_path / "profiles.json", repo, tmp_path))
     runner = make_agent(
-        profiles, pr_lookup=lambda wt: PR, worker_name="laptop", pr_list=lambda r, pre: prs
+        profiles, pr_lookup=lambda wt, branch: PR, worker_name="laptop", pr_list=lambda r, pre: prs
     )
     return runner, repo, base, other
 
