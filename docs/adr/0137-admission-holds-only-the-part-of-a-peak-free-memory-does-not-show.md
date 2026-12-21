@@ -33,10 +33,16 @@ the worst measured moment left 9.4 GB spare.
 ## Decision
 1. **Hold only what free memory does not yet show.** For each running job that has not reached its peak, hold
    `max(0, predicted peak - the job's process tree now)`, not the full predicted peak.
-   - The tree is the job's Claude process and its descendants.
-   - It is read at each `admit()` from their working sets: on Windows, Toolhelp32 snapshot plus
-     `GetProcessMemoryInfo` through ctypes; elsewhere, `/proc/<pid>/status` `VmRSS`.
-   - The module stays stdlib only, like the rest of `admission.py`.
+   - The tree is every process the job started (Claude, the hand-back checks, local builds) and all their
+     descendants.
+   - Parent links can't find them: Git Bash starts native programs through a short-lived process, so a job's pytest
+     or dotnet has a dead parent (ADR 0133). Membership is tracked at launch instead.
+     - **On Windows:** each job gets its own Job Object, nested in the worker's. Descendants join it whatever
+       happens to their parent.
+     - **On Linux:** each launch already starts a new session, and the job records the session ids.
+   - Each process counts its private resident memory: `PrivateWorkingSetSize` on Windows, `RssAnon` on Linux.
+     Shared pages are left out, so the same page is never subtracted twice.
+   - The memory is read at each `admit()`. The module stays stdlib only, like the rest of `admission.py`.
 2. **When the tree can't be read, hold the full peak.** If reading the tree fails, or the process is gone, the job
    holds its full predicted peak, as today. An error makes the worker more careful, never less.
 3. **Everything else in 0130 stays.**
@@ -50,9 +56,11 @@ the worst measured moment left 9.4 GB spare.
 ## Consequences
 - With two jobs mid-run, a third is admitted whenever the true headroom covers it. In the 01:00:07Z case, the hold
   would have been about 5,300 MB, and the check would have passed with about 3 GB to spare.
-- **Process trees miss build servers.** Detached build servers (VBCSCompiler, MSBuild nodes) leave the job's process
-  tree, so their memory is not subtracted.
-  - The rule then holds more than it needs, which is safe. It never holds less.
+- **Build servers count on Windows.** A detached build server (VBCSCompiler, an MSBuild node) stays in the job's Job
+  Object, so its memory counts.
+  - On Linux, a process that starts its own session leaves the job's count. The rule then holds more than it needs,
+    which is safe. It never holds less.
+  - A child started in the instant before its parent joins the Job Object is missed the same way, on the safe side.
 - One more measurement on each poll: a process snapshot every 5 s while holding.
   - That is cheap next to a lease poll, but it is new code that touches the OS.
 - The trial numbers can't be repeated exactly. The next trial needs a queue that stays full, because this one ran out
