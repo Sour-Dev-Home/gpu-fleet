@@ -1,6 +1,6 @@
 # 0132. A subagent may not leave processes running from its worktree
 
-**Status:** Accepted (maintainer, 2026-12-20)
+**Status:** Accepted (maintainer, 2026-12-20); amended by [0133](0133-the-main-session-checks-subagent-worktrees-for-leftovers-at-its-own-stop.md): Claude Code does not act on this block when a subagent hands back, so the main session's Stop runs the check
 **Date:** 2026-12-20
 
 ## Context
