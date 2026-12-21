@@ -142,6 +142,8 @@ updated to point to it.
 | [0135](0135-pass-1-retries-a-repeating-answer-and-old-lists-are-read-without-repeats.md) | Pass 1 treats an answer where one list item appears more than twice as a loop and asks the shot once more with `repeat_penalty` 1.15 (a second loop fails as bad_output); pass 2's bundle and the review edit context drop repeated people and actions when reading old results | Accepted |
 | [0136](0136-the-scene-editor-serves-in-engine-scenes-too.md) | The scene editor serves in-engine scenes as well as movies (one `has_editor` predicate over pass 2's kinds, pass 2's own rules by kind), so the reference set's in-engine scenes can be approved by hand; amends 0100 | Accepted |
 | [0138](0138-the-main-session-adopts-a-subagent-worktree-it-runs-work-in.md) | `leftover_guard.py adopt <worktree>` locks a subagent worktree with the main session's Claude Code pid, so the Stop hook treats processes the session started there (a check, a server) as owned until that Claude Code exits; the block names the command (amends 0133) | Accepted |
+| [0141](0141-a-refused-action-is-not-done-another-way.md) | The job preamble says a denied call's result must not be reached another way: take an approach that does not need it or stop for a decision; prompt version `agent-v3` (amends 0129) | Proposed |
+| [0142](0142-a-job-stopped-at-its-time-limit-pushes-its-commits.md) | A job stopped at its time limit pushes its existing commits to its branch, without a PR and without committing uncommitted edits (amends 0129) | Proposed |
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
 Template: Status, Date, Context, Decision, Consequences, Trade-offs (a table: Chosen, Rejected, What we give up,
