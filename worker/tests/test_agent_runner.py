@@ -89,10 +89,10 @@ def test_a_brief_runs_in_its_own_worktree_and_hands_back(env, monkeypatch):
     hb = run(runner, brief_bytes(base))
     wt = env / "wt" / "agent-0123"
     assert git("rev-parse", "--abbrev-ref", "HEAD", cwd=wt) == "agent/agent-0123"
-    assert {"started", "finished", "elapsed_seconds"} <= set(
+    assert {"started", "finished", "elapsed_seconds", "timeline"} <= set(
         hb
-    )  # ADR 0130; exact values in its own test
-    for key in ("started", "finished", "elapsed_seconds"):
+    )  # ADR 0130, ADR 0139; exact values in their own tests
+    for key in ("started", "finished", "elapsed_seconds", "timeline"):
         del hb[key]
     assert hb == {
         "schema": "agent-handback-v1", "job_id": "agent-0123", "follow_up_of": None, "profile": "demo",
@@ -122,6 +122,45 @@ def test_the_hand_back_says_when_the_job_began_ended_and_how_long_it_took(env, m
         "2027-01-15T08:02:07+00:00",
         125.0,
     )
+
+
+def test_the_hand_back_carries_the_timeline_with_the_workers_own_overhead(env, monkeypatch):
+    lines = [
+        {"type": "user", "timestamp": "2026-12-21T10:00:00.000Z", "message": {"content": [{"type": "text", "text": "x"}]}},
+        {"type": "assistant", "timestamp": "2026-12-21T10:00:05.000Z",
+         "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "dotnet build SECRET-MARKER"}}]}},
+        {"type": "user", "timestamp": "2026-12-21T10:00:35.000Z",
+         "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "SECRET-MARKER"}]}},
+        {"type": "assistant", "timestamp": "2026-12-21T10:00:40.000Z", "message": {"content": [{"type": "text", "text": "done"}]}},
+    ]  # fmt: skip
+    log = env / "transcript.jsonl"
+    log.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+    monkeypatch.setenv("FAKE_CLAUDE_TRANSCRIPT", str(log))
+    clock = RunClock(monkeypatch, claude_seconds=60)
+    monkeypatch.setattr(
+        agent_runner,
+        "run_preflight",
+        lambda profile, cwd: clock.__setattr__("now", clock.now + 3) or None,
+    )
+    monkeypatch.setattr(agent_runner, "run_checks", lambda profile, cwd, seconds=0: clock.__setattr__("now", clock.now + 7) or (True, ""))  # fmt: skip
+    runner, _repo, base = make_runner(env, monkeypatch, clock=clock)
+    hb = run(runner, brief_bytes(base))
+    assert hb["timeline"] == {
+        "model_seconds": 10.0, "tool_seconds": 30.0,
+        "by_kind": {"build": {"calls": 1, "seconds": 30.0}}, "slowest": [{"kind": "build", "seconds": 30.0}],
+        "overhead": {"to_first_claude_seconds": 3.0, "checks_seconds": 7.0},
+    }  # fmt: skip
+    assert "SECRET-MARKER" not in json.dumps(hb["timeline"])
+
+
+def test_a_missing_session_log_gives_a_null_timeline_and_leaves_the_outcome(
+    env, monkeypatch, caplog
+):
+    runner, _repo, base = make_runner(env, monkeypatch)
+    with caplog.at_level("WARNING"):
+        hb = run(runner, brief_bytes(base))
+    assert hb["timeline"] is None and hb["outcome"] == "done"
+    assert sum("timeline skipped" in r.getMessage() for r in caplog.records) == 1
 
 
 def test_a_failure_hand_back_has_the_times_too(env, monkeypatch):
