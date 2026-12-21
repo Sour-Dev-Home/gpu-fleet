@@ -25,9 +25,9 @@ The resume then finished in 8 minutes.
    failed push changes nothing else.
 3. The job still ends as a failed hand-back with reason `timeout`. It isn't rerun; a follow-up resumes it. Only the
    push is new.
-4. The seed check of ADR 0140 runs first, on HEAD and on the branch's tip. A seed ends the job as `bad_input`, with
-   no push.
-5. If the branch has an open PR, or gh can't tell, nothing is pushed and the hand-back says `pushed: false`: the
+4. The seed check of ADR 0140 runs first, on HEAD and on the branch's tip. A seed ends the job as `bad_input`; a
+   check that can't run ends it with the check's own reason (ADR 0140). Neither is pushed.
+5. If the branch has a PR (in any state: the lookup doesn't filter), or gh can't tell, nothing is pushed and the hand-back says `pushed: false`: the
    decision stop refuses the same case (ADR 0129, Consequences), because a PR with auto-merge on could merge
    half-done commits. The commits stay in the worktree for the follow-up. The check is the same code as the decision
    stop's.
@@ -41,16 +41,17 @@ The resume then finished in 8 minutes.
 - A branch can carry commits that never get a PR, if no follow-up is sent. Those branches are visible, and cleanup
   stays manual, as with decision stops.
 - The profile's pre-push hooks still run on the push, without the worker's token in their environment.
-- A job that times out with an open PR leaves its commits local, as before this ADR. The follow-up resumes them.
+- A job that times out with a PR on its branch leaves its commits local, as before this ADR. The follow-up resumes them.
 - A limit reached inside the last run of the hand-back checks is a `timeout` too, not `bad_output`.
-- Every git call of the agent runner is now bounded the same way, not only this push.
+- Every git call made through `worktree.py` is now bounded the same way, not only this push. The progress reader's
+  own git call keeps its separate 60-second timeout.
 
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |
 |---|---|---|---|
 | Push existing commits only | Commit everything, as a decision stop does | Uncommitted edits stay on the machine | Jobs often time out with large uncommitted work |
 | Push at the time limit | Leave the work local, as today | A branch may hold commits with no PR | Unused branches pile up |
-| No push when the branch has an open PR or gh can't tell | Push anyway | The commits of a PR'd job stay local until the follow-up, and a gh outage hides them | A timed-out job with a PR is often lost with its worktree |
+| No push when the branch has a PR or gh can't tell | Push anyway | The commits of a PR'd job stay local until the follow-up, and a gh outage hides them | A timed-out job with a PR is often lost with its worktree |
 | Keep the outcome `timeout` | A new outcome such as `timed_out_pushed` | The outcome alone doesn't say what was pushed (the `pushed` field does) | Something downstream needs to branch on it |
 
 ## Alternatives considered

@@ -181,7 +181,7 @@ def install_hook(repo, name: str, body: str) -> str:
 
 
 def test_a_push_whose_hook_hangs_with_a_child_on_the_pipes_is_bounded(env, monkeypatch):
-    monkeypatch.setattr(worktree, "GIT_SECONDS", 2.0)
+    monkeypatch.setattr(worktree, "GIT_SECONDS", 6.0)  # every git call here, `worktree add` too
     monkeypatch.setattr(proc, "DRAIN_SECONDS", 2.0)
     runner, repo, _base, remote = timed_out(env, monkeypatch)
     base = install_hook(
