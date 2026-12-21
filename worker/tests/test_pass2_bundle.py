@@ -532,6 +532,20 @@ def _two_piece_scene(tmp_path):
 _OBS = __import__("pass2_fixtures").OBS
 
 
+def test_merged_observations_drop_repeated_people_and_actions():
+    from fleet_worker.pass2 import bundle
+
+    p = _OBS["people"][0]
+    loop = {
+        **_OBS,
+        "people": [p, {**p, "doing": " WAITING "}, p],
+        "actions": ["Waits", "waits ", "waits"],
+    }
+    merged = bundle._merge_observations([loop, {**_OBS, "actions": ["WAITS", "leaves"]}])
+    assert merged["people"] == [p]
+    assert merged["actions"] == ["Waits", "leaves"]
+
+
 def test_a_shot_carries_its_pieces_descriptions_in_order(tmp_path):
     data = _two_piece_scene(tmp_path)
     write_desc(data, "ch1-s002", 1, 1, "A man stands.")
