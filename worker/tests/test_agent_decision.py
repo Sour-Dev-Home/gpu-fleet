@@ -373,14 +373,14 @@ def test_cleanup_keeps_a_decision_worktree_for_seven_days_like_a_failed_attempt(
     assert not (env / "wt" / "agent-q").exists()
 
 
-def seeded(env, monkeypatch, mode, gh=None):
+def seeded(env, monkeypatch, mode, gh=None, stop=None):
     """A profile with one seed file the fake agent force-adds to its commit (ADR 0140); a bare origin to push to.
     The PR stop is a stub that asks nothing (never the real gh, which depends on GH_REPO and the login); a test of
     the stop itself passes `gh`, a subprocess.run stand-in the real gh_stop_pr then runs through."""
     from fleet_worker.agent import github
 
     monkeypatch.setenv("FAKE_CLAUDE_FORCE_ADD", "secret.txt")
-    stop = lambda wt, branch, message: None
+    stop = stop or (lambda wt, branch, message: None)
     if gh is not None:
         monkeypatch.setattr(github.subprocess, "run", gh)
         stop = github.gh_stop_pr
@@ -595,6 +595,19 @@ def test_a_gh_that_raises_never_hides_bad_input_and_is_not_stopped(env, monkeypa
     runner, base, _ = seeded(env, monkeypatch, "ok", gh=boom)
     hb = run(runner, brief_bytes(base))
     assert (hb["outcome"], hb["reason"], hb["pr_stopped"]) == ("failed", "bad_input", None)
+
+
+@pytest.mark.parametrize("value", [1, 0, 0.0, "yes"])
+def test_a_stop_answer_that_is_not_a_real_bool_is_reported_as_unknown(env, monkeypatch, value):
+    # 1 == True, so `in (True, False)` let 1, 0 and 0.0 through as if gh had said stopped or not
+    stop = lambda wt, branch, message: {
+        "number": 9,
+        "url": "u",
+        "auto_merge": False,
+        "stopped": value,
+    }
+    runner, base, _ = seeded(env, monkeypatch, "ok", stop=stop)
+    assert run(runner, brief_bytes(base))["pr_stopped"] is None
 
 
 def test_a_job_that_hands_back_without_a_seed_has_no_pr_stopped_field(env, monkeypatch):

@@ -785,7 +785,9 @@ def make_agent(
                     "agent PR stop failed (%s)", type(e).__name__, extra={"job_id": job.job_id}
                 )
                 stop = None
-            if not isinstance(stop, dict) or stop.get("stopped") not in (True, False):
+            if (
+                not isinstance(stop, dict) or type(stop.get("stopped")) is not bool
+            ):  # 1 == True: not a bool
                 stop = {**(stop if isinstance(stop, dict) else {}), "stopped": None}
             pr = None
             if isinstance(stop.get("number"), int):
