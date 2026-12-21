@@ -882,3 +882,91 @@ def test_list_progress_keeps_only_codes_numbers_and_one_clean_line(
         "commits": None,
     }
     assert MARK not in out and "\\u001b" not in out
+
+
+def follow_up_pair(tmp_path):
+    """An original job that stopped for a decision, answered by two follow-ups (the newer one wins)."""
+    first = agent.job_id_for(put_brief(tmp_path, 1, 1_700_000_000))
+    older = agent.job_id_for(put_brief(tmp_path, 2, 1_700_000_600, base=None, follow_up_of=first))
+    newer = agent.job_id_for(put_brief(tmp_path, 3, 1_700_001_200, base=None, follow_up_of=first))
+    handback(
+        tmp_path,
+        first,
+        {"job_id": first, "outcome": "needs_decision", "decision": {"question": MARK}},
+    )
+    return first, older, newer
+
+
+def test_list_links_a_job_to_its_newest_follow_up_and_back(tmp_path, env, monkeypatch, capsys):
+    first, older, newer = follow_up_pair(tmp_path)
+    assert agent.main(["list", "--offline", "--json"], env) == 0
+    rows = {r["job_id"]: r for r in json.loads(capsys.readouterr().out)}
+    assert rows[first]["followed_by"] == newer and rows[first]["follow_up_of"] is None
+    assert rows[newer]["follow_up_of"] == first and rows[older]["follow_up_of"] == first
+    assert agent.main(["list", "--offline"], env) == 0
+    out = capsys.readouterr().out
+    assert f"-> {newer}" in out and f"<- {first}" in out and MARK not in out
+
+
+def test_watch_moves_on_from_an_answered_decision_to_its_follow_up(tmp_path, env, capsys):
+    first, _, newer = follow_up_pair(tmp_path)
+    arrives = iter([lambda: handback(tmp_path, newer, {"job_id": newer, "outcome": "done"})])
+    assert agent.main(["watch", first], env, sleep=lambda s: next(arrives)()) == 0
+    out = capsys.readouterr().out
+    assert f"watching its follow-up {newer}" in out and f"{newer}: outcome: done" in out
+    assert MARK not in out  # the answered question is not printed again
+
+
+@pytest.mark.parametrize("status, kept", [(409, False), (0, True)])
+def test_a_refused_follow_up_leaves_no_brief_and_an_unconfirmed_one_keeps_it(
+    tmp_path, env, monkeypatch, status, kept
+):
+    # list and watch follow a job's newest follow-up brief; a job the broker refused must not be one of them
+    sha = handback(
+        tmp_path, "agent-1", {"job_id": "agent-1", "profile": "metaphor", "model": "claude-opus"}
+    )
+    states(monkeypatch, {"job_id": "agent-1", "state": "done", "attempts": 1, "result_sha256": sha,
+                         "done_by": "laptop"})  # fmt: skip
+    monkeypatch.setattr(enqueue, "post_job_with_retries", lambda *a, **k: status)
+    with pytest.raises(agent.Refused):
+        agent._follow_up_job(env, "agent-1", "the answer")
+    assert bool(list((tmp_path / "out").glob("*.json"))) is kept
+
+
+def test_watch_does_not_loop_on_follow_ups_that_point_back(tmp_path, env):
+    # a brief's name is its hash and holds the id it follows, so a real cycle cannot exist; planted files can
+    x, y = "a" * 64, "b" * 64
+    (tmp_path / "out").mkdir(exist_ok=True)
+    for name, of in ((x, y), (y, x)):
+        doc = {
+            "schema": "agent-brief-v1",
+            "profile": "metaphor",
+            "follow_up_of": agent.job_id_for(of),
+        }
+        (tmp_path / "out" / f"{name}.json").write_text(json.dumps(doc), encoding="utf-8")
+        jid = agent.job_id_for(name)
+        handback(
+            tmp_path,
+            jid,
+            {"job_id": jid, "outcome": "needs_decision", "decision": {"question": "q"}},
+        )
+    assert (
+        agent.main(["watch", agent.job_id_for(x)], env, sleep=lambda s: None) == agent.EXIT_DECISION
+    )
+
+
+def test_a_follow_up_of_that_is_not_a_job_id_is_ignored(tmp_path, env, capsys):
+    put_brief(tmp_path, 1, 1_700_000_000, base=None, follow_up_of="see ../../etc and SECRETMARK")
+    assert agent.main(["list", "--offline", "--json"], env) == 0
+    (row,) = json.loads(capsys.readouterr().out)
+    assert row["follow_up_of"] is None and row["followed_by"] is None
+
+
+def test_watch_on_an_unanswered_decision_still_stops_there(tmp_path, env, capsys):
+    first = agent.job_id_for(put_brief(tmp_path, 1, 1_700_000_000))
+    handback(
+        tmp_path,
+        first,
+        {"job_id": first, "outcome": "needs_decision", "decision": {"question": "q"}},
+    )
+    assert agent.main(["watch", first], env, sleep=lambda s: None) == agent.EXIT_DECISION
