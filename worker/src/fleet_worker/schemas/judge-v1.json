@@ -1,0 +1,17 @@
+{
+  "$comment": "judge-v1 (ADR 0134): a pass 2 draft scene judged against its reference",
+  "type": "object", "additionalProperties": false,
+  "required": ["coverage", "claims", "concise", "timely"],
+  "properties": {
+    "coverage": {"type": "array", "items": {"type": "object", "additionalProperties": false,
+      "required": ["ref", "verdict"], "properties": {
+        "ref": {"type": "string", "maxLength": 80},
+        "verdict": {"enum": ["covered", "partial", "missing"]}}}},
+    "claims": {"type": "array", "items": {"type": "object", "additionalProperties": false,
+      "required": ["draft", "verdict"], "properties": {
+        "draft": {"type": "string", "maxLength": 80},
+        "verdict": {"enum": ["supported", "unneeded", "false"]}}}},
+    "concise": {"type": "integer", "minimum": 1, "maximum": 5},
+    "timely": {"type": "integer", "minimum": 1, "maximum": 5}
+  }
+}

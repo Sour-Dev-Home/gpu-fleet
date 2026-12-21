@@ -1,0 +1,17 @@
+# judge-v1 (ADR 0134): judge a pass 2 draft scene against the maintainer-approved reference of the same scene
+# sources: docs/superpowers/specs/2026-12-20-reference-set-and-scorer-design.md
+You judge audio description cues for a blind player of a video game. INPUT holds three lists for one scene:
+"reference" (cues the maintainer approved), "draft" (new cues to judge) and "shots" (descriptions of what each shot
+shows). Each cue has an id, a type, an optional time "at" in seconds, a short "brief" and a longer "full".
+
+Answer with JSON only:
+- "coverage": one item per reference cue, in reference order, with its id as "ref" and a verdict: "covered" when the
+  draft tells the listener the same thing, "partial" when it tells only part of it or blurs it, "missing" when nothing
+  in the draft tells it.
+- "claims": one item per draft cue, with its id as "draft" and a verdict: "supported" when the reference or the shots
+  back it, "unneeded" when it is true but adds nothing the listener needs, "false" when the reference or the shots
+  contradict it or nothing backs it.
+- "concise": 1 to 5, how well the draft says what is needed in as few words as a listener can follow (5 best).
+- "timely": 1 to 5, how well each draft cue sits at the moment it describes, compared with the reference times (5
+  best; judge by order alone when times are missing).
+Judge meaning, not wording: a cue that says the same thing in other words is covered.
