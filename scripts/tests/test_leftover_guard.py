@@ -254,6 +254,88 @@ def test_a_main_stop_blocks_on_an_unlocked_worktree_and_spares_a_locked_one(
     assert code == 0 and "Stop-Process -Id 41)" in json.loads(out)["reason"]
 
 
+# ADR 0138: the main session adopts a subagent worktree it runs work in, by locking it with its own Claude Code's pid.
+SESSION = [proc(CLAUDE, "claude.exe", ppid=1), proc(60, "pwsh.exe", ppid=CLAUDE), proc(ME, ppid=60)]
+
+
+class Git:
+    """Records git calls; answers each with (returncode, stderr)."""
+
+    def __init__(self, *answers):
+        self.calls, self.answers = [], list(answers)
+
+    def __call__(self, args):
+        self.calls.append(args)
+        return self.answers.pop(0) if self.answers else (0, "")
+
+
+def test_the_session_is_the_nearest_claude_above_the_command():
+    nested = [
+        *SESSION,
+        proc(7, "claude.exe", ppid=ME),
+        proc(8, ppid=7),
+    ]  # an agent job's claude below
+    assert guard.session_pid(SESSION, ME) == CLAUDE
+    assert guard.session_pid(nested, 8) == 7
+    assert guard.session_pid([proc(ME, ppid=4321)], ME) is None  # chain broken before any claude
+
+
+def test_adopting_an_unlocked_worktree_locks_it_with_this_sessions_pid():
+    git = Git()
+    code, _ = guard.adopt(OTHER, None, SESSION, ME, git)
+    assert code == 0
+    assert git.calls == [
+        ["worktree", "lock", "--reason", f"claude main session (pid {CLAUDE})", OTHER]
+    ]
+
+
+def test_an_adopted_worktree_is_owned_so_its_processes_do_not_block_the_stop():
+    reason = f"claude main session (pid {CLAUDE})"
+    pid = int(guard.LOCK_PID.search(reason).group(1))
+    procs = [*SESSION, proc(40, cmd="python -m pytest " + OTHER, ppid=4321)]
+    assert guard.decide_main(main_stop(), procs, ME, [tree(lock_pid=pid)]) == {}
+
+
+def test_a_stale_lock_is_replaced():
+    git = Git()
+    code, _ = guard.adopt(OTHER, 4444, SESSION, ME, git)  # 4444 is not running
+    assert code == 0 and [c[1] for c in git.calls] == ["unlock", "lock"]
+
+
+def test_a_worktree_this_session_already_owns_is_left_as_it_is():
+    git = Git()
+    assert guard.adopt(OTHER, CLAUDE, SESSION, ME, git)[0] == 0 and git.calls == []
+
+
+def test_a_worktree_another_running_claude_owns_is_refused():
+    other = [*SESSION, proc(77, "claude.exe")]
+    git = Git()
+    code, msg = guard.adopt(OTHER, 77, other, ME, git)
+    assert code == 1 and "77" in msg and git.calls == []
+
+
+def test_without_a_claude_above_it_nothing_is_locked():
+    git = Git()
+    code, _ = guard.adopt(OTHER, None, [proc(ME, ppid=4321)], ME, git)
+    assert code == 1 and git.calls == []
+
+
+def test_only_subagent_worktrees_are_adopted():
+    git = Git()
+    assert guard.adopt(TREES + r"\feat-x", None, SESSION, ME, git)[0] == 1 and git.calls == []
+
+
+def test_a_git_failure_is_reported():
+    code, msg = guard.adopt(OTHER, None, SESSION, ME, Git((128, "fatal: already locked")))
+    assert code == 1 and "already locked" in msg
+
+
+def test_the_block_names_the_adopt_command_for_each_worktree():
+    procs = [proc(40, cmd="python " + OTHER, ppid=4321)]
+    reason = guard.decide_main(main_stop(), procs, ME, [tree()])["reason"]
+    assert f"leftover_guard.py adopt {OTHER}" in reason
+
+
 @pytest.mark.skipif(os.name == "nt", reason="the /proc listing is the Linux path")
 def test_the_proc_listing_finds_this_test_process():
     mine = [p for p in guard.list_processes() if p["pid"] == os.getpid()]
