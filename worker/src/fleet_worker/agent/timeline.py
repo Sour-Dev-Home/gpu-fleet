@@ -23,6 +23,9 @@ SLOWEST = 10
 # `scripts/check.sh && git push` is a check.
 _ORDER = ("check", "gate", "build", "test", "gh", "git")
 _QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
+MAX_COMMAND_CHARS = (
+    4096  # bash_kind reads this much of a command: bounds the quote stripper's worst case
+)
 _SEGMENTS = re.compile(r"&&|\|\||[;|\n]")
 _ASSIGN = re.compile(r"[A-Za-z_]\w*=\S*$")
 _INTERPRETERS = frozenset({"bash", "sh", "pwsh", "powershell", "python", "python3", "node"})
@@ -73,7 +76,8 @@ def bash_kind(command: object) -> str:
     if not isinstance(command, str):
         return "other"
     kinds = set()
-    for seg in _SEGMENTS.split(_QUOTED.sub('""', command)):
+    # The quote stripper is quadratic on an unclosed quote; the programs that name a command come first anyway.
+    for seg in _SEGMENTS.split(_QUOTED.sub('""', command[:MAX_COMMAND_CHARS])):
         kind = _segment_kind(seg.split())
         if kind:
             kinds.add(kind)

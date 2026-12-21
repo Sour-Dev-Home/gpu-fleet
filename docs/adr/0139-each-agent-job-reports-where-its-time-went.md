@@ -28,8 +28,17 @@ and tool call with a time. Today it never leaves the laptop, and the timeline ke
    - **Model time:** the gaps between a tool result (or the prompt) and the next assistant message.
    - **Tool time by kind,** from each tool call to its result, matched by the tool-use id. Overlapping calls are
      counted once in the wall-clock split.
-   - **Bash commands go into a fixed set of kinds,** matched by pattern on the command: `build`, `test`, `check`,
-     `gate`, `git`, `gh`, `other`. Other tools count under their tool name: Read, Edit, Agent and so on.
+   - **Only the job's own events count.** A follow-up job resumes its first job's session and log, so events stamped
+     before this job's start are dropped.
+   - **Model and tool spans can overlap** if a tool starts before the assistant message ends, so the two can add up
+     to more than the job's elapsed time. The CLI says so.
+   - **Bash commands go into a fixed set of kinds:** `build`, `test`, `check`, `gate`, `git`, `gh`, `other`.
+     - Quoted text is dropped first, and the command is split at `&&`, `||`, `;`, `|` and newlines.
+     - Each part is named by the program it starts with, so `git commit -m "fix pytest"` is git, not test.
+     - Across parts, the first kind in the order check, gate, build, test, gh, git wins.
+     - Only the first 4,096 characters are read, which bounds the parser's worst case.
+   - **Other tools** count under their tool name: Read, Edit, Agent and so on. An MCP tool counts under its server
+     only (`mcp__<server>`).
    - **The ten slowest calls,** each as kind and seconds only.
    - **Worker overhead:** from the lease to Claude's start, and the hand-back checks. Measured by the worker, not
      read from the log.

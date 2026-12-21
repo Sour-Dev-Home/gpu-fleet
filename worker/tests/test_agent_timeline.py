@@ -135,6 +135,17 @@ def test_bash_kinds(command, kind):
     assert timeline.bash_kind(command) == kind
 
 
+def test_a_huge_command_with_an_unclosed_quote_is_classified_quickly():
+    # Review N1: the quote stripper backtracks quadratically on '"' + '\\"' * n (131 s at 200 KB), inside finish().
+    import time
+
+    command = 'dotnet build && echo "' + '\\"' * 30_000
+    began = time.perf_counter()
+    kind = timeline.bash_kind(command)
+    assert time.perf_counter() - began < 1.0
+    assert kind == "build"  # the program at the start still counts
+
+
 def test_other_tools_use_their_sanitized_name_and_a_bad_bash_input_is_other():
     assert timeline.tool_kind("Read", {}) == "Read"
     assert timeline.tool_kind("mcp__fleet__tool", {}) == "mcp__fleet"
