@@ -1,4 +1,4 @@
-// The scene editor (ADR 0100): one draft per movie scene, checked as you type with pass 2's own rules
+// The scene editor (ADR 0100): one draft per movie or in-engine scene, checked as you type with pass 2's own rules
 // (editor-plan.js), saved with a hash guard, and made the scene's pass 2 with Use. Every action confirms with a
 // toast; Clear, Use and Stop using carry Undo (design rule 2). The server's check on Save and on Use decides.
 (function () {

@@ -201,7 +201,8 @@
   // seconds from the scene's start: a quiet moment its gap; the card the scene's head, up to the first line; the
   // recap the whole scene it sums up
   function spanOf(e, firstLineAt, dur) {
-    if (e.type === "silent") return [r3(e.at), r3(e.at + (e.silence_after ?? e.gap ?? e.room))];  // ADR 0115: a cue's silence_after
+    // an in-engine quiet moment has no time of its own (ADR 0136: only a room and an offset from its box): it plays the scene
+    if (e.type === "silent" && typeof e.at === "number") return [r3(e.at), r3(e.at + (e.silence_after ?? e.gap ?? e.room))];  // ADR 0115: a cue's silence_after
     if (e.type === "card") return [0, r3(firstLineAt ?? dur)];
     return [0, r3(dur)];
   }

@@ -1292,9 +1292,7 @@ EDITOR_HOW = (
     ),
     "A text over its cap does not stop the draft becoming the scene's pass 2; the other problems do.",
 )
-EDITOR_NOT_MOVIE = (
-    "The scene editor is for movie scenes: an in-engine scene keeps its pass 2 as the run wrote it."
-)
+EDITOR_UNAVAILABLE = "The scene editor is for movie and in-engine scenes: a leftover has no pass 2."
 
 
 def editor_page(view: SceneView) -> str:
@@ -1322,7 +1320,7 @@ def editor_page(view: SceneView) -> str:
         "<button type=button id=start-blank>Start blank</button></div></div>"
         "<ol id=entries class=script></ol>"
         "<div class=tail><section><h2>This scene</h2>"
-        f"<p class=dim>Movie scene, {_mss(hi - start)} · <span id=fact-counts></span></p>"
+        f"<p class=dim>{'Movie scene' if s.kind == 'movie' else 'In-engine scene'}, {_mss(hi - start)} · <span id=fact-counts></span></p>"
         "<div class=btns><button type=button id=stop-using hidden>Stop using</button></div>"
         f"<ul class=rail-links><li><a href='/scene/{scene}/listen'>Listen to the scene</a></li>"
         f"<li><a href='/chapter/{ch}/bible'>Character bible, {ch}</a></li></ul></section></div></section>"
@@ -1348,11 +1346,11 @@ def editor_page(view: SceneView) -> str:
     return _page(f"Edit {s.scene}", body, crumb=scene, scripts=EDITOR_SCRIPTS)
 
 
-def editor_not_movie(view: SceneView) -> str:
+def editor_unavailable(view: SceneView) -> str:
     scene = esc(view.borders.scene)
     body = (
         f"<p class=backline><a class=back href='/scene/{scene}/listen'>&larr; Back to the listening room</a></p>"
-        f"<h1>No scene editor here</h1><p>{esc(EDITOR_NOT_MOVIE)}</p>"
+        f"<h1>No scene editor here</h1><p>{esc(EDITOR_UNAVAILABLE)}</p>"
     )
     return _page(f"Edit {view.borders.scene}", body, crumb=scene)
 
@@ -1413,7 +1411,7 @@ def listen_page(
         + (f"<li><a href='/scene/{scene}/pass2'>Pass 2 texts</a></li>" if has_v2 else "")
         + (
             f"<li><a href='/scene/{scene}/edit'>Edit in the scene editor</a></li>"
-            if pass2rules.is_movie(s.kind)
+            if pass2rules.has_editor(s.kind)
             else ""
         )  # ADR 0100: the same rule as the editor's routes and the queue
     )

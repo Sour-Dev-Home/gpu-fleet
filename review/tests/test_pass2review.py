@@ -947,9 +947,12 @@ def test_a_failed_movie_scene_gets_an_edit_item(data, store):
     assert item.url == "/scene/ch1-s001/edit" and item.editable
 
 
-def test_a_failed_in_engine_scene_or_a_scene_without_a_failed_file_gets_no_item(data, store):
-    _failed(data, "ch1-s002")
-    assert _items(data, store, "ch1-s002") == []
+def test_a_failed_in_engine_scene_gets_an_edit_item_and_a_scene_without_a_failed_file_none(
+    data, store
+):
+    _failed(data, "ch1-s002")  # ADR 0136: the editor serves in-engine scenes too
+    (item,) = _items(data, store, "ch1-s002")
+    assert item.reason == COULD_NOT and item.url == "/scene/ch1-s002/edit" and item.editable
     assert _items(data, store, "ch1-s001") == []
 
 
@@ -964,7 +967,17 @@ def test_a_failed_file_beside_a_pass2_json_adds_no_could_not_item(data, store):
 def test_a_written_scene_keeps_its_items_and_editable_follows_the_kind(scene, data, store):
     items = _items(data, store, "ch1-s002")
     assert items and COULD_NOT not in {i.reason for i in items}
-    assert not any(i.editable for i in items)  # in-engine
+    assert all(i.editable for i in items)  # in-engine (ADR 0136)
+    import dataclasses
+
+    from fleet_review.sources import load_scenes
+
+    scenes = [
+        dataclasses.replace(s, kind="leftover") if s.scene == "ch1-s002" else s
+        for s in load_scenes(data)
+    ]
+    left = [i for i in pr.queue_items(data, scenes, store) if i.scene == "ch1-s002"]
+    assert left and not any(i.editable for i in left)  # a leftover has no editor
     movie = dict(DOC, scene="ch1-s001", kind="movie")
     movie["entries"] = [e for e in DOC["entries"] if e["type"] != "orientation"]
     (data / "ch1-s001").mkdir(exist_ok=True)

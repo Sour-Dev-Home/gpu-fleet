@@ -408,7 +408,7 @@ def queue_items(
         except Unreadable as e:
             out.append(_problem(s.scene, e))
             continue
-        movie = pass2rules.is_movie(s.kind)
+        movie = pass2rules.has_editor(s.kind)  # ADR 0136: movie and in-engine scenes
         if got is None:
             if (
                 movie

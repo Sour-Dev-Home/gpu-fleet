@@ -38,10 +38,10 @@ ANSWER_FLAGS = frozenset(
 )  # flags made from the texts, rebuilt on Use
 LOCK = threading.Lock()  # one editor write at a time: read, check the hash, write
 CHANGED = "the draft changed in another tab: reload"
-NOT_MOVIE = "the scene editor is for movie scenes"
+NO_EDITOR = "the scene editor is for movie and in-engine scenes"
 
 
-is_movie = pass2rules.is_movie  # the one rule, shared with the queue (pass2review)
+has_editor = pass2rules.has_editor  # the one rule, shared with the queue (pass2review)
 
 
 V1_DRAFT = f"this scene has a v1 draft, which the scene editor cannot open: {listen.MIGRATE_HINT}"
