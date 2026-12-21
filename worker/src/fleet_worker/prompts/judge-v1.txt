@@ -5,10 +5,11 @@ You judge audio description cues for a blind player of a video game. INPUT holds
 shows). Each cue has an id, a type, an optional time "at" in seconds, a short "brief" and a longer "full".
 
 Answer with JSON only:
-- "coverage": one item per reference cue, in reference order, with its id as "ref" and a verdict: "covered" when the
+- "coverage": one item for every reference cue, exactly once each, even a missing one, in reference order, with its
+  id copied exactly as "ref" and a verdict: "covered" when the
   draft tells the listener the same thing, "partial" when it tells only part of it or blurs it, "missing" when nothing
   in the draft tells it.
-- "claims": one item per draft cue, with its id as "draft" and a verdict: "supported" when the reference or the shots
+- "claims": one item for every draft cue, exactly once each, with its id copied exactly as "draft" and a verdict: "supported" when the reference or the shots
   back it, "unneeded" when it is true but adds nothing the listener needs, "false" when the reference or the shots
   contradict it or nothing backs it.
 - "concise": 1 to 5, how well the draft says what is needed in as few words as a listener can follow (5 best).

@@ -36,7 +36,9 @@ def payload(ref: dict, draft: dict, descriptions: list[str], n: int = 6) -> dict
 
 def _ids_match(items, key: str, want: list[str]) -> bool:
     got = [i.get(key) for i in items if isinstance(i, dict)]
-    return len(got) == len(items) and sorted(got) == sorted(want) and len(set(got)) == len(got)
+    if len(got) != len(items) or not all(isinstance(g, str) for g in got):
+        return False
+    return sorted(got) == sorted(want) and len(set(got)) == len(got)
 
 
 def valid(answer, ref_ids: list[str], draft_ids: list[str]) -> bool:
