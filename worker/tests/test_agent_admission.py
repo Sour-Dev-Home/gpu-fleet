@@ -266,7 +266,9 @@ def test_the_cost_lookup_matches_the_gates():
 
 def test_the_repos_step_costs_file_is_found_and_has_the_laptop_number():
     doc = admission.load_costs({})
-    assert admission.step_cost(doc, "mod-check-full", "laptop") == 5000
+    assert (
+        admission.step_cost(doc, "mod-check-full", "laptop") == 4000
+    )  # 2026-12-20 two-job measurement
 
 
 def test_a_missing_costs_file_warns_and_gives_an_empty_document(tmp_path, caplog):
