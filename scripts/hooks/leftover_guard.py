@@ -1,4 +1,6 @@
-"""SubagentStop hook (ADR 0132): a subagent isolated in its own git worktree (.claude/worktrees/agent-<agent_id>) may
+"""SubagentStop and Stop hook (ADRs 0132, 0133). At the main session's Stop it checks every agent-* worktree for
+processes no longer owned by Claude Code (decide_main); the SubagentStop part below detects correctly, but Claude
+Code does not act on its block when a subagent hands back (0133). SubagentStop: a subagent isolated in its own git worktree (.claude/worktrees/agent-<agent_id>) may
 not stop while a process started from that worktree is still running (a demo server, a watcher, a test run left in
 the background).
 
@@ -101,6 +103,68 @@ def decide(payload: dict, procs: list[dict], me: int) -> dict:
     }
 
 
+HARNESS_NAMES = {"claude.exe", "claude", "node.exe", "node"}
+
+
+def worktrees_root(cwd: str) -> str:
+    """The `.claude\\worktrees` folder of the repo that cwd is in (or inside one of whose worktrees)."""
+    n = cwd.replace("/", "\\").rstrip("\\")
+    i = n.lower().find(MARK)
+    return (n[:i] if i >= 0 else n) + MARK.rstrip("\\")
+
+
+def _harness(procs: list[dict], me: int) -> int | None:
+    """The nearest ancestor of this hook that is Claude Code itself (its subagents' tools run under it)."""
+    by_pid = {p["pid"]: p for p in procs}
+    pid = by_pid.get(me, {}).get("ppid")
+    seen = set()
+    while pid and pid not in seen:
+        seen.add(pid)
+        p = by_pid.get(pid)
+        if p is None:
+            return None
+        if (p.get("name") or "").lower() in HARNESS_NAMES:
+            return pid
+        pid = p.get("ppid")
+    return None
+
+
+def decide_main(payload: dict, procs: list[dict], me: int, agent_worktrees: list[str]) -> dict:
+    """ADR 0133: at the main session's Stop, any process in a subagent's worktree that no longer descends from
+    Claude Code is a leftover: a running subagent's tools are the harness's children, a leaked `nohup … &` or a
+    server whose shell exited is not. Without the harness among this hook's ancestors, nothing is judged."""
+    harness = _harness(procs, me)
+    if harness is None:
+        return {}
+    found = []
+    for wt in agent_worktrees:
+        found += [p for p in leftovers(procs, wt, me) if harness not in _ancestors(procs, p["pid"])]
+    if not found:
+        return {}
+    if payload.get("stop_hook_active"):
+        return {
+            "systemMessage": f"leftover_guard: still running from subagent worktrees: {_describe(found)}."
+        }
+    ids = ",".join(str(p["pid"]) for p in found)
+    return {
+        "decision": "block",
+        "reason": (
+            f"Processes left running in subagent worktrees, no longer owned by any running tool: {_describe(found)}. "
+            f"Stop the ones your subagents started (PowerShell: Stop-Process -Id {ids}) and tell the user; if one "
+            "must keep running, say why."
+        ),
+    }
+
+
+def agent_worktrees(cwd: str) -> list[str]:
+    root = worktrees_root(cwd)
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return []
+    return [os.path.join(root, n) for n in names if n.lower().startswith("agent-")]
+
+
 def cim_rows(text: str) -> list[dict]:
     """ConvertTo-Json output (one object, or a list of them) as process rows."""
     rows = json.loads(text or "[]")
@@ -147,6 +211,14 @@ def list_processes() -> list[dict]:
 
 def main():
     payload = json.load(sys.stdin)
+    if payload.get("hook_event_name") == "Stop":
+        trees = agent_worktrees(payload.get("cwd") or os.getcwd())
+        if not trees:
+            return  # no subagent worktrees on disk: no process listing at all
+        out = decide_main(payload, list_processes(), os.getpid(), trees)
+        if out:
+            print(json.dumps(out))
+        return
     if own_worktree(payload) is None:
         return  # not an isolated subagent in its own worktree: no process listing at all
     out = decide(payload, list_processes(), os.getpid())

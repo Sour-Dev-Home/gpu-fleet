@@ -144,6 +144,80 @@ def test_a_leftover_prints_the_block(monkeypatch, capsys):
     assert code == 0 and json.loads(out)["decision"] == "block"
 
 
+# ADR 0133: Claude Code does not act on a SubagentStop block when a subagent ends by handing back (measured
+# 2026-12-20), so the main session's own Stop runs the check over every subagent worktree.
+TREES = r"C:\repo\.claude\worktrees"
+OTHER = TREES + r"\agent-b00000000000000001"
+HARNESS, ME = 5, 99  # claude.exe, and this hook (a child of a shell the harness started)
+
+
+def main_stop(cwd=r"C:\repo", **extra):
+    return {"hook_event_name": "Stop", "cwd": cwd, **extra}
+
+
+def session(*more):
+    """The harness and this hook's chain: claude.exe (5) -> bash (6) -> python hook (99)."""
+    return [
+        proc(HARNESS, "claude.exe", ppid=1),
+        proc(6, "bash.exe", ppid=HARNESS),
+        proc(ME, ppid=6),
+        *more,
+    ]
+
+
+def test_the_worktrees_folder_is_found_from_the_repo_or_from_inside_a_worktree():
+    assert guard.worktrees_root(r"C:\repo") == TREES
+    assert guard.worktrees_root(r"C:\repo\.claude\worktrees\feat-x\scripts") == TREES
+
+
+def test_an_orphan_in_a_subagent_worktree_blocks_the_main_sessions_stop():
+    procs = session(proc(40, "nohup.exe", cmd="nohup python x " + OTHER, ppid=4321),  # its shell has exited
+                    proc(41, cmd="python -c sleep " + OTHER.replace("\\", "/"), ppid=40))  # fmt: skip
+    out = guard.decide_main(main_stop(), procs, ME, [OTHER])
+    assert out["decision"] == "block" and "Stop-Process -Id 40,41" in out["reason"]
+
+
+def test_a_running_subagents_processes_descend_from_the_harness_and_are_not_leftovers():
+    procs = session(
+        proc(7, "bash.exe", ppid=HARNESS), proc(50, cmd="bash scripts/check.sh " + OTHER, ppid=7)
+    )
+    assert guard.decide_main(main_stop(), procs, ME, [OTHER]) == {}
+
+
+def test_a_second_main_stop_is_let_through_with_a_warning():
+    procs = session(proc(40, cmd="python " + OTHER, ppid=4321))
+    out = guard.decide_main(main_stop(stop_hook_active=True), procs, ME, [OTHER])
+    assert "decision" not in out and "pid 40" in out["systemMessage"]
+
+
+def test_without_the_harness_among_its_ancestors_the_main_check_fails_open():
+    procs = [
+        proc(6, "bash.exe", ppid=1),
+        proc(ME, ppid=6),
+        proc(40, cmd="python " + OTHER, ppid=4321),
+    ]
+    assert guard.decide_main(main_stop(), procs, ME, [OTHER]) == {}
+
+
+def test_a_main_stop_with_no_subagent_worktrees_lists_no_processes(monkeypatch, capsys, tmp_path):
+    (tmp_path / ".claude" / "worktrees" / "feat-x").mkdir(
+        parents=True
+    )  # a named worktree is not a subagent's
+    monkeypatch.setattr(guard, "list_processes", lambda: pytest.fail("listed processes"))
+    assert run_main(monkeypatch, capsys, json.dumps(main_stop(cwd=str(tmp_path)))) == (0, "", "")
+
+
+def test_a_main_stop_lists_the_subagent_worktrees_on_disk(monkeypatch, capsys, tmp_path):
+    wt = tmp_path / ".claude" / "worktrees" / "agent-c1"
+    wt.mkdir(parents=True)
+    monkeypatch.setattr(
+        guard, "list_processes", lambda: session(proc(40, cmd=f"python {wt}", ppid=4321))
+    )
+    monkeypatch.setattr(guard.os, "getpid", lambda: ME)
+    code, out, _ = run_main(monkeypatch, capsys, json.dumps(main_stop(cwd=str(tmp_path))))
+    assert code == 0 and json.loads(out)["decision"] == "block"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="the /proc listing is the Linux path")
 def test_the_proc_listing_finds_this_test_process():
     mine = [p for p in guard.list_processes() if p["pid"] == os.getpid()]
