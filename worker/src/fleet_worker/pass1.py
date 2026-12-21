@@ -286,7 +286,8 @@ def _problems(text: str) -> tuple[Any, list[str]]:
 
 
 REPEAT_PENALTY = 1.15  # the retry's Ollama repeat_penalty (ADR 0135)
-LIST_FIELDS = ("people", "actions", "on_screen_text")  # every list in pass1-v2.json
+# on_screen_text is left out: a sign or caption can truly show three times
+LIST_FIELDS = ("people", "actions")
 
 
 def _loops(doc: dict) -> bool:

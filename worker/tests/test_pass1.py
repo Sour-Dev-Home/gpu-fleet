@@ -475,6 +475,14 @@ def test_an_item_twice_is_not_a_loop(shot):
     assert len(ollama.requests) == 1
 
 
+def test_a_sign_shown_three_times_is_not_a_loop(shot):
+    sign = {**GOOD, "on_screen_text": ["EXIT", "exit", "EXIT ", "EXIT"]}
+    ollama = FakeOllama(json.dumps(sign))
+    out = run(shot, ollama)
+    assert len(ollama.requests) == 1
+    assert json.loads(out)["observation"] == sign
+
+
 def test_a_clean_answer_is_not_asked_again(shot):
     ollama = FakeOllama(json.dumps(GOOD))
     run(shot, ollama)

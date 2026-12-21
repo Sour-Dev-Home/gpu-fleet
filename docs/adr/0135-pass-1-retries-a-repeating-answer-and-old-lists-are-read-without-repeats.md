@@ -10,16 +10,17 @@ repeated 12-20 times. The lists show in the scene editor and are merged into pas
 context and read as many people doing the same thing.
 
 ## Decision
-- **Guard.** After a schema-valid answer, pass 1 checks every list in `pass1-v2.json` (`people`, `actions`,
-  `on_screen_text`). An item (strip + casefold; a `people` entry by its normalised values) that appears more than
+- **Guard.** After a schema-valid answer, pass 1 checks `people` and `actions` (not `on_screen_text`: a sign or caption can
+  truly show three times, and would fail every retry). An item (strip + casefold; a `people` entry by its normalised values) that appears more than
   twice marks the shot as looping. The shot is asked once more with the same prompt, temperature 0 and Ollama
   `repeat_penalty` 1.15. If that answer is invalid or still loops, the job fails as `bad_output` (retryable), the
   same as an invalid repair. The prompt version stays `pass1-v2`: the penalty applies only to the retry and no
   good result changes.
 - **Tidy on read.** Pass 2's bundle (`_merge_observations`) and the review app's edit context drop repeated items
   (first kept, strip + casefold) from `people` and `actions`. The worker has `fleet_worker/dedupe.py`; the review
-  package keeps a strings-only copy, since the two packages do not depend on each other. Stored results are not
-  rewritten.
+  package keeps a strings-only copy, since the two packages do not depend on each other. The bundle's dedupe also runs
+  across a shot's pieces after the merge, so a person or action two pieces both report appears once. Stored results
+  are not rewritten.
 
 ## Consequences
 - A looping shot costs one more local call (about the length of the first); a clean shot costs nothing extra.
