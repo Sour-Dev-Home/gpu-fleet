@@ -65,7 +65,8 @@ def test_a_tool_call_without_a_command_is_allowed(hook, payload):
 def setup(config_dir: Path, deny: tuple[str, ...], python: str) -> dict:
     # -Command, not -File: a -File run cannot bind a string[] parameter from more than one value
     quoted = ",".join("'" + d + "'" for d in deny)
-    command = f"& '{SETUP}' -ConfigDir '{config_dir}' -DenyDir {quoted} -Python '{python}'"
+    deny_arg = f" -DenyDir {quoted}" if deny else ""
+    command = f"& '{SETUP}' -ConfigDir '{config_dir}'{deny_arg} -Python '{python}'"
     subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-Command", command],
                    check=True, capture_output=True, text=True)  # fmt: skip
     return json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
@@ -98,6 +99,33 @@ def test_setup_registers_the_guards_and_denies_and_keeps_the_rest(tmp_path):
         cfg / "fleet-hooks" / "no_git_stash.py"
     ).is_file()
     assert setup(cfg, *args) == s  # a second run changes nothing
+
+
+@pytest.mark.skipif(PWSH is None, reason="PowerShell 7 is not installed")
+def test_setup_keeps_a_guard_added_by_hand_beside_its_own(tmp_path):
+    # the laptop's settings on 2026-12-21: heavy_guard (ADR 0130) sits in the same hooks list as this script's two
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    heavy = {
+        "type": "command",
+        "command": '"py" "C:/clone/scripts/hooks/heavy_guard.py"',
+        "timeout": 9,
+    }
+    old = [{"type": "command", "command": f'"old" "C:/cfg/fleet-hooks/{n}"'}
+           for n in ("no_game_launch.py", "no_git_stash.py")]  # fmt: skip
+    (cfg / "settings.json").write_text(json.dumps({
+        "permissions": {"deny": ["Edit(//d/Games/**)"]},
+        "hooks": {"PreToolUse": [{"matcher": "Bash|PowerShell", "hooks": [*old, heavy]}]},
+    }), encoding="utf-8")  # fmt: skip
+    s = setup(cfg, (), "py")
+    pre = s["hooks"]["PreToolUse"]
+    assert pre[0] == {"matcher": "Bash|PowerShell", "hooks": [heavy]}
+    assert len(pre) == 2 and [h["command"].startswith('"py" ') for h in pre[1]["hooks"]] == [
+        True,
+        True,
+    ]
+    assert s["permissions"]["deny"] == ["Edit(//d/Games/**)"]
+    assert setup(cfg, (), "py") == s  # a second run changes nothing
 
 
 @pytest.mark.skipif(PWSH is None, reason="PowerShell 7 is not installed")

@@ -45,8 +45,13 @@ $settings = if (Test-Path -LiteralPath $settingsPath) {
 } else { $null }
 if ($null -eq $settings) { $settings = [ordered]@{} }
 if (-not $settings.Contains('hooks')) { $settings['hooks'] = [ordered]@{} }
-$kept = @($settings['hooks']['PreToolUse'] | Where-Object {
-    $_ -and -not (@($_['hooks']) | Where-Object { "$($_['command'])" -like '*fleet-hooks*' })
+# Take out this script's own commands only: a guard added by hand to the same entry stays (heavy_guard, ADR 0130)
+$kept = @(foreach ($entry in @($settings['hooks']['PreToolUse'])) {
+    if (-not $entry) { continue }
+    $all = @($entry['hooks'])
+    $others = @($all | Where-Object { "$($_['command'])" -notlike '*fleet-hooks*' })
+    if ($others.Count -eq $all.Count) { $entry; continue }
+    if ($others.Count -gt 0) { $entry['hooks'] = $others; $entry }
 })
 $commands = @(foreach ($n in $names) {
     [ordered]@{ type = 'command'; command = "`"$Python`" `"$(Join-Path $hooksDst $n)`"" }
