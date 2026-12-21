@@ -394,7 +394,49 @@ def _parser() -> argparse.ArgumentParser:
     sc.add_argument("--data", required=True, type=Path)
     sc.add_argument("--chapter", required=True)
     sc.add_argument("--draft", required=True, type=Path, help="folder of <scene>/pass2.json drafts")
+    sp = ref.add_parser(
+        "spot",
+        help="answer the latest run's spot checks; prints scene text: run it yourself, never through an agent",
+    )
+    sp.add_argument("--data", required=True, type=Path)
+    sp.add_argument("--chapter", required=True)
+    sp.add_argument(
+        "--draft", type=Path, default=None, help="the draft folder (needed for claims spots)"
+    )
+    g = ref.add_parser(
+        "gate", help="exit 0 only when the latest run passed and the judge is trusted"
+    )
+    g.add_argument("--data", required=True, type=Path)
+    g.add_argument("--chapter", required=True)
     return p
+
+
+def _spot(a, reference, refscore) -> int:
+    run = refscore.latest_run(a.data, a.chapter)
+    if run is None:
+        print("reference: no score run", file=sys.stderr)
+        return 1
+    todo = [(i, s) for i, s in enumerate(run.get("spot", [])) if s.get("agree") is None]
+    if a.draft is None and any(s["kind"] == "claims" for _, s in todo):
+        print("reference: --draft is needed for claims spots", file=sys.stderr)
+        return 1
+    refs = reference.load(a.data, a.chapter, run.get("reference"))
+
+    def cue(doc: dict | None, cid: str) -> dict:
+        return next((e for e in (doc or {}).get("entries", []) if e.get("id") == cid), {})
+
+    for i, s in todo:
+        print(f"{s['scene']} {s['kind']} {s['id']} judge: {s['verdict']}")
+        r = cue(refs.get(s["scene"]), s["id"])
+        print(f"  reference brief: {r.get('brief')}\n  reference full: {r.get('full')}")
+        if s["kind"] == "claims":
+            d = cue(refscore._read(a.draft / s["scene"] / "pass2.json"), s["id"])
+            print(f"  draft brief: {d.get('brief')}\n  draft full: {d.get('full')}")
+        while (ans := input("Agree with the judge? [y/n] ").strip().lower()) not in ("y", "n"):
+            pass
+        refscore.answer_spot(a.data, a.chapter, run["run"], i, ans == "y")
+    print(f"reference: {len(todo)} spot checks answered")
+    return 0
 
 
 def _reference(a) -> int:
@@ -430,6 +472,12 @@ def _reference(a) -> int:
                 f"{len(r['spot'])} spot checks to answer"
             )
             return 0
+        if a.reference == "gate":
+            ok, why = refscore.gate(a.data, a.chapter)
+            print(f"reference gate: {why}")
+            return 0 if ok else 1
+        if a.reference == "spot":
+            return _spot(a, reference, refscore)
     except reference.RefError as e:
         print(f"reference: {e}", file=sys.stderr)
         return 1
@@ -488,6 +536,15 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "reference":
         return _reference(a)
     if a.cmd == "run":
+        if (
+            not a.scene and a.out is None
+        ):  # a whole-chapter run waits for the reference gate (ADR 0134)
+            from . import refscore
+
+            ok, why = refscore.gate(a.data, a.chapter)
+            if not ok:
+                print(f"reference gate: {why}", file=sys.stderr)
+                return 1
         return _run(a)
     if a.cmd == "bible" and a.seen:
         return _bible_seen(a)  # no local model, so no model lock read

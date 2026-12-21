@@ -1636,6 +1636,17 @@ fleet-pass2 run --data <data> --chapter ch1 --table <table> --out <folder to try
 - Exit 3 means the usage limit was reached: run the same command later, and finished scenes are skipped.
 - The run log also holds `tokens` and `resolved_model` (what `sonnet` meant that day).
 
+### Reference set (ADR 0134)
+A whole-chapter run (no `--scene`, no `--out`) is refused until the reference gate passes. The steps, once per chapter:
+1. Approve the scenes in the scene editor with Use (they become hand-made).
+2. `fleet-pass2 reference freeze --data D:/fleet-footage --chapter ch1 --scene ch1-s001 --scene ch1-s002 ...`
+3. A draft run: `fleet-pass2 run ... --scene ch1-s001 ... --out <dir>` for the frozen scenes.
+4. `fleet-pass2 reference score --data D:/fleet-footage --chapter ch1 --draft <dir>` (one Sonnet judge call per scene).
+5. **You** run `fleet-pass2 reference spot --data D:/fleet-footage --chapter ch1 --draft <dir>`. It prints scene text and
+   asks y/n for each spot check, so never run it through an agent.
+6. `fleet-pass2 reference gate --data D:/fleet-footage --chapter ch1` exits 0 when the latest run passed, every spot
+   check is answered and the judge agrees with you on at least 80%.
+
 ### The local writer (`--writer local`)
 **Where:** the laptop, or `colab2` (copy the chapter's inputs to `/tmp` and delete them after, ADR 0039). **Never the
 PC**: the PC worker is off by default and takes no heavy local load without asking (ADR 0063). The model is the one

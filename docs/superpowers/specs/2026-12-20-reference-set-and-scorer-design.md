@@ -14,13 +14,13 @@ full 20-hour run starts until drafts meet the bar on every reference scene.
 - **Source:** each scene's current `pass2.json`, already pass2-v8 by Sonnet (checked 2026-12-20). No pass 2 re-run.
 - **Approval:** the maintainer reviews each scene in the scene editor (by ear and by edit) and saves it with Use, which
   makes it hand-made (ADR 0100). Only a scene whose `pass2.json` says producer `hand` can be frozen.
-- **Freeze:** `fleet-reference freeze --chapter ch1 --scene s001 ...` copies each approved `pass2.json` to
+- **Freeze:** `fleet-pass2 reference freeze --chapter ch1 --scene ch1-s001 ...` copies each approved `pass2.json` to
   `<footage>/ch1/reference/v1/<scene>.json` and writes `reference/v1/manifest.json`: scene, sha256, prompt version,
   frozen-at. A frozen version is never edited; a new approval makes `v2`. All of it is derived text: footage folder
   only, never committed, never printed.
 
 ## The scorer
-`fleet-score --chapter ch1 --draft <dir-or-file per scene> [--reference v1]` scores each draft scene against its
+`fleet-pass2 reference score --chapter ch1 --draft <dir of per-scene drafts>` (then `reference spot` for the spot checks) scores each draft scene against its
 reference and writes `<footage>/ch1/scores/<run-id>.json`. Stdout carries numbers and enums only.
 
 | Rubric item | How it is measured | Bar (v1) |
@@ -37,8 +37,18 @@ reference and writes `<footage>/ch1/scores/<run-id>.json`. Stdout carries number
   answer is retried once, then the scene is reported unscored (never passed).
 - **Human spot checks:** each run picks 2 judged cues per scene at random for the maintainer to confirm or overrule in
   the scene editor. Agreement is recorded; the judge's verdicts are trusted for the gate while agreement stays ≥ 80%.
-- **The gate:** `fleet-score gate` exits 0 only when every reference scene passes every bar in the latest run. The
+- **The gate:** `fleet-pass2 reference gate` exits 0 only when every reference scene passes every bar in the latest run. The
   full-chapter run checks it first.
+
+## Facts this rests on
+
+| Fact | Where |
+|---|---|
+| Freezing copies approved scenes into a new reference version | `worker/src/fleet_worker/pass2/reference.py:62` |
+| The judge is one isolated Sonnet call per scene | `worker/src/fleet_worker/pass2/judge.py:61` |
+| A score run writes its file under `<chapter>/scores/` | `worker/src/fleet_worker/pass2/refscore.py:123` |
+| The gate reads the latest run and the spot-check agreement | `worker/src/fleet_worker/pass2/refscore.py:93` |
+| A whole-chapter `run` is refused until the gate passes | `worker/src/fleet_worker/pass2/cli.py:546` |
 
 ## Out of scope
 A new pass 2 version; chapters other than 1; sound effects (decision 4 of 2026-12-19); the mod side.

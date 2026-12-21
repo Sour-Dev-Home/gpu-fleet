@@ -12,6 +12,14 @@ from fleet_worker.pass2 import bundle, claude_writer, cli, config
 from fleet_worker.pass2 import run as runner
 from pass2_fixtures import make_chapter
 
+
+@pytest.fixture(autouse=True)
+def _gate_passes(
+    monkeypatch,
+):  # these tests run whole chapters; the guard has its own tests (ADR 0134)
+    monkeypatch.setattr("fleet_worker.pass2.refscore.gate", lambda data, chapter: (True, "passed"))
+
+
 CFG = config.defaults()
 LINE = "Morning came late to the square."  # a script line of the fixture, 6 words
 

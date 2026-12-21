@@ -71,6 +71,46 @@ def _read(path: Path) -> dict | None:
     return doc if isinstance(doc, dict) else None
 
 
+TRUST = 0.80
+
+
+def _runs(data: Path, chapter: str) -> list[Path]:
+    folder = data / chapter / "scores"
+    return sorted(folder.glob("*.json")) if folder.is_dir() else []
+
+
+def latest_run(data: Path, chapter: str) -> dict | None:
+    runs = _runs(data, chapter)
+    return _read(runs[-1]) if runs else None
+
+
+def agreement(data: Path, chapter: str) -> float | None:
+    answers = [s["agree"] for p in _runs(data, chapter) for s in (_read(p) or {}).get("spot", [])
+               if isinstance(s.get("agree"), bool)]  # fmt: skip
+    return round(sum(answers) / len(answers), 4) if answers else None
+
+
+def gate(data: Path, chapter: str) -> tuple[bool, str]:
+    last = latest_run(data, chapter)
+    if last is None:
+        return False, "no score run"
+    if not last.get("passed"):
+        return False, "latest run not passed"
+    if any(s.get("agree") is None for s in last.get("spot", [])):
+        return False, "spot checks unanswered"
+    a = agreement(data, chapter)
+    if a is not None and a < TRUST:
+        return False, f"judge agreement {a:.2f} below {TRUST:.2f}"
+    return True, "passed"
+
+
+def answer_spot(data: Path, chapter: str, run_id: str, index: int, agree: bool) -> None:
+    path = data / chapter / "scores" / f"{run_id}.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["spot"][index]["agree"] = agree
+    path.write_text(json.dumps(doc, indent=1), encoding="utf-8")
+
+
 def _descriptions(data: Path, sid: str) -> list[str]:
     out = []
     for p in sorted((data / sid / "describe").glob("*.json")):

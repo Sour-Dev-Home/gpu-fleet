@@ -249,3 +249,115 @@ def test_the_cli_prints_the_code_when_there_is_no_reference(tmp_path, capsys):
     (tmp_path / "data").mkdir()
     assert cli.main(_cli_args(tmp_path)) == 1
     assert "no_reference" in capsys.readouterr().err
+
+
+def _run_file(data, run_id, passed, spot):
+    f = data / "ch1" / "scores"
+    f.mkdir(parents=True, exist_ok=True)
+    (f / f"{run_id}.json").write_text(
+        json.dumps({"run": run_id, "passed": passed, "scenes": {}, "spot": spot}), encoding="utf-8"
+    )
+
+
+def _spot(kind, sid, agree=None, verdict="covered"):
+    return {"scene": "ch1-s001", "kind": kind, "id": sid, "verdict": verdict, "agree": agree}
+
+
+def test_gate_with_no_score_run_fails(tmp_path):
+    assert refscore.gate(tmp_path, "ch1") == (False, "no score run")
+
+
+def test_gate_needs_the_latest_run_passed(tmp_path):
+    _run_file(tmp_path, "2026-12-21T010000Z", False, [])
+    assert refscore.gate(tmp_path, "ch1") == (False, "latest run not passed")
+
+
+def test_gate_needs_the_latest_run_passed_and_its_spots_answered(tmp_path):
+    _run_file(tmp_path, "2026-12-21T010000Z", True, [{"agree": None}])
+    assert refscore.gate(tmp_path, "ch1") == (False, "spot checks unanswered")
+    refscore.answer_spot(tmp_path, "ch1", "2026-12-21T010000Z", 0, True)
+    assert refscore.gate(tmp_path, "ch1") == (True, "passed")
+
+
+def test_gate_fails_when_the_judge_disagrees_with_the_maintainer_too_often(tmp_path):
+    _run_file(tmp_path, "2026-12-20T010000Z", False, [{"agree": False}] * 3 + [{"agree": True}])
+    _run_file(tmp_path, "2026-12-21T010000Z", True, [{"agree": True}])
+    ok, why = refscore.gate(tmp_path, "ch1")
+    assert not ok and why.startswith("judge agreement 0.4")
+
+
+def test_gate_passes_at_exactly_the_trust_level(tmp_path):
+    _run_file(tmp_path, "2026-12-21T010000Z", True, [{"agree": True}] * 4 + [{"agree": False}])
+    assert refscore.agreement(tmp_path, "ch1") == 0.8
+    assert refscore.gate(tmp_path, "ch1") == (True, "passed")
+
+
+def test_a_whole_chapter_run_is_refused_until_the_gate_passes(tmp_path, capsys):
+    rc = cli.main(["run", "--data", str(tmp_path), "--chapter", "ch1", "--table", str(tmp_path)])
+    assert rc == 1 and "reference gate: no score run" in capsys.readouterr().err
+
+
+def test_a_scene_run_is_not_gated(tmp_path, capsys):
+    argv = ["run", "--data", str(tmp_path), "--chapter", "ch1", "--table", str(tmp_path)]
+    cli.main([*argv, "--scene", "ch1-s001"])
+    assert "reference gate" not in capsys.readouterr().err
+
+
+def test_an_out_run_is_not_gated(tmp_path, capsys):
+    argv = ["run", "--data", str(tmp_path), "--chapter", "ch1", "--table", str(tmp_path)]
+    cli.main([*argv, "--out", str(tmp_path / "o")])
+    assert "reference gate" not in capsys.readouterr().err
+
+
+def test_the_gate_command_prints_the_reason_and_sets_the_exit_code(tmp_path, capsys):
+    args = ["reference", "gate", "--data", str(tmp_path), "--chapter", "ch1"]
+    assert cli.main(args) == 1
+    assert "reference gate: no score run" in capsys.readouterr().out
+    _run_file(tmp_path, "2026-12-21T010000Z", True, [])
+    assert cli.main(args) == 0
+    assert "reference gate: passed" in capsys.readouterr().out
+
+
+def test_spot_asks_each_unanswered_spot_and_records_the_answer(tmp_path, monkeypatch, capsys):
+    _setup(tmp_path, _GOOD)
+    data, drafts = tmp_path / "data", tmp_path / "drafts"
+    spots = [_spot("coverage", "silent:1"), _spot("claims", "silent:1", verdict="false"),
+             _spot("coverage", "silent:2", agree=True)]  # fmt: skip
+    _run_file(data, "2026-12-21T010000Z", True, spots)
+    answers = iter(["y", "n"])
+    prompts = []
+    monkeypatch.setattr("builtins.input", lambda p="": prompts.append(p) or next(answers))
+    rc = cli.main(["reference", "spot", "--data", str(data), "--chapter", "ch1",
+                   "--draft", str(drafts)])  # fmt: skip
+    out = capsys.readouterr().out
+    assert rc == 0 and len(prompts) == 2 and prompts[0] == "Agree with the judge? [y/n] "
+    assert "A woman crosses the bridge." in out and "covered" in out
+    saved = json.loads((data / "ch1/scores/2026-12-21T010000Z.json").read_text())["spot"]
+    assert [s["agree"] for s in saved] == [True, False, True]
+
+
+def test_spot_asks_again_on_an_unclear_answer(tmp_path, monkeypatch):
+    _setup(tmp_path, _GOOD)
+    data = tmp_path / "data"
+    _run_file(data, "2026-12-21T010000Z", True, [_spot("coverage", "silent:1")])
+    answers = iter(["maybe", "Y"])
+    monkeypatch.setattr("builtins.input", lambda p="": next(answers))
+    assert cli.main(["reference", "spot", "--data", str(data), "--chapter", "ch1"]) == 0
+    saved = json.loads((data / "ch1/scores/2026-12-21T010000Z.json").read_text())["spot"]
+    assert saved[0]["agree"] is True
+
+
+def test_spot_needs_the_draft_folder_for_a_claims_spot(tmp_path, capsys):
+    _setup(tmp_path, _GOOD)
+    data = tmp_path / "data"
+    _run_file(data, "2026-12-21T010000Z", True, [_spot("claims", "silent:1", verdict="false")])
+    assert cli.main(["reference", "spot", "--data", str(data), "--chapter", "ch1"]) == 1
+    assert "--draft" in capsys.readouterr().err
+
+
+def test_spot_help_warns_that_it_prints_scene_text(capsys):
+    try:
+        cli.main(["reference", "--help"])
+    except SystemExit:
+        pass
+    assert "never through an agent" in " ".join(capsys.readouterr().out.split())
