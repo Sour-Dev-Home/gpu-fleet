@@ -353,3 +353,53 @@ def test_a_reached_job_is_not_measured():
     a.reached("j1")
     a.admit()
     assert asked == ["j2"]
+
+
+def test_a_process_that_exits_between_the_reads_does_not_loosen_admission():
+    # free memory is read before and after the trees; the lower one counts. Here the tree is read as 1600 MB in use,
+    # then exits: the second free read shows it freed. Subtracting it twice (in use, and in free) would admit.
+    state = {"measured": False}
+
+    def measure(job):
+        state["measured"] = True
+        return 1600
+
+    def free():
+        return (
+            16594 + 3000 if state["measured"] else 16594 - 3000
+        )  # 13594: 13594 - 4096 - 5300 = 4198 < 4250
+
+    a = Admission(lambda: {"demo": profile()}, reserve_mb=4096, free=free, costs=COSTS, machine="box",
+                  in_use=measure)  # fmt: skip
+    for j in ("j1", "j2"):
+        a.begin(j)
+        a.set_peak(j, PEAK)
+    assert a.admit() is False
+
+
+def test_at_the_ceiling_nothing_is_measured_and_free_memory_is_not_read():
+    asked, read = [], []
+    a = Admission(lambda: {"demo": profile()}, max_jobs=2, reserve_mb=4096,
+                  free=lambda: read.append(1) or 99999, costs=COSTS, machine="box",
+                  in_use=lambda job: asked.append(job) or 1600)  # fmt: skip
+    for j in ("j1", "j2"):
+        a.begin(j)
+        a.set_peak(j, PEAK)
+    assert a.admit() is False
+    assert asked == [] and read == []
+
+
+def test_all_the_jobs_are_measured_in_one_pass():
+    calls = []
+
+    def many(ids):
+        calls.append(sorted(ids))
+        return dict.fromkeys(ids, 1600)
+
+    a = Admission(lambda: {"demo": profile()}, reserve_mb=4096, free=Free(16594), costs=COSTS, machine="box",
+                  in_use_many=many)  # fmt: skip
+    for j in ("j1", "j2"):
+        a.begin(j)
+        a.set_peak(j, PEAK)
+    assert a.admit() is True
+    assert calls == [["j1", "j2"]]

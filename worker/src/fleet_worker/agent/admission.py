@@ -16,7 +16,7 @@ import socket
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from . import jobmem
@@ -150,7 +150,8 @@ class Admission:
         machine: str | None = None,
         total: Callable[[], int] = total_mb,
         clock: Callable[[], float] = time.monotonic,
-        in_use: Callable[[str], int | None] = jobmem.in_use,
+        in_use: Callable[[str], int | None] | None = None,
+        in_use_many: Callable[[Sequence[str]], Mapping[str, int | None]] = jobmem.in_use_many,
     ) -> None:
         if max_jobs < 1:
             raise ValueError("max_jobs is at least 1")
@@ -161,7 +162,22 @@ class Admission:
         self.machine = machine or machine_name()
         self._machine = self.machine
         self._lock = threading.Lock()
-        self._total, self._clock, self._in_use = total, clock, in_use
+        self._total, self._clock = total, clock
+        if (
+            in_use is not None
+        ):  # a per-job read (tests): asked job by job, a failing one holds only its own peak
+
+            def one_by_one(ids: Sequence[str]) -> dict[str, int | None]:
+                out: dict[str, int | None] = {}
+                for j in ids:
+                    try:
+                        out[j] = in_use(j)
+                    except Exception:  # noqa: BLE001
+                        out[j] = None
+                return out
+
+            in_use_many = one_by_one
+        self._in_use_many = in_use_many
         self._hold_since: float | None = None  # since when it has held with nothing running
         self._hold_warned = False
         self._peaks: dict[str, int] = {}  # job id -> its predicted peak
@@ -244,22 +260,22 @@ class Admission:
         ceiling = self.effective_max_jobs()
         with self._lock:
             running, unreached = len(self._held), dict(self._held)
-        peak_sum = sum(unreached.values())
-        in_use_sum = 0
-        for job_id, peak in unreached.items():
-            if peak > 0:  # a reached job is already in free memory: nothing to measure
-                in_use_sum += self._subtracted(job_id, peak)
-        held = peak_sum - in_use_sum
-        if running >= ceiling:
+        if running >= ceiling:  # first: nothing is measured for a hold that needs no number
             self._say("ceiling", f"holding: {running} agent jobs running (ceiling {ceiling})")
             self._holding(False)
             return False
+        peak_sum = sum(unreached.values())
         try:
-            free = self._free()
+            # Free memory is read before and after the trees and the lower one counts: a process that exits in
+            # between would otherwise be subtracted as in use while free memory already shows it gone.
+            free_before = self._free()
+            in_use_sum = self._in_use_sum(unreached)
+            free = min(free_before, self._free())
         except OSError as e:
             self._say("hold", f"holding: free memory cannot be read ({type(e).__name__})")
             self._holding(running == 0)
             return False
+        held = peak_sum - in_use_sum
         if free - self.reserve_mb - held >= need:
             self._say("admit", f"admitting: {free} MB free, needs {need} MB")
             self._holding(False)
@@ -272,15 +288,22 @@ class Admission:
         self._holding(running == 0, free, need)
         return False
 
-    def _subtracted(self, job_id: str, peak: int) -> int:
-        """How much of `peak` the job's processes already show in free memory (ADR 0137): their private resident
-        memory, at most the peak. Unreadable (None or an error): 0, so the full peak is held. An error makes
-        admission stricter, never looser."""
-        try:
-            used = self._in_use(job_id)
-        except Exception:  # noqa: BLE001 - any failure of the read holds the full peak
+    def _in_use_sum(self, unreached: Mapping[str, int]) -> int:
+        """How much of the unreached peaks the jobs' processes already show in free memory (ADR 0137): each job's
+        private resident memory, at most its peak. Unreadable (None, or an error): 0, so the full peak is held. An
+        error makes admission stricter, never looser. A reached job is already in free memory: not measured."""
+        peaks = {job_id: peak for job_id, peak in unreached.items() if peak > 0}
+        if not peaks:
             return 0
-        return 0 if used is None else min(peak, max(0, used))
+        try:
+            used = self._in_use_many(list(peaks))
+        except Exception:  # noqa: BLE001 - any failure of the read holds the full peaks
+            return 0
+        total = 0
+        for job_id, peak in peaks.items():
+            mb = used.get(job_id)
+            total += 0 if mb is None else min(peak, max(0, mb))
+        return total
 
     def _holding(self, idle: bool, free: int = 0, need: int = 0) -> None:
         """Track a hold with nothing running; after HOLD_WARN_SECONDS say so once, as a WARNING."""
