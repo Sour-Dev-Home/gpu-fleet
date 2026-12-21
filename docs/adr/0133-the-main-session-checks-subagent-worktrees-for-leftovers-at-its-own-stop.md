@@ -1,7 +1,6 @@
 # 0133. The main session checks subagent worktrees for leftover processes at its own stop
 
-**Status:** Proposed (the maintainer approved a main-session Stop check on 2026-12-20; the lock mechanism replaced the
-reviewed-out ancestry one after that)
+**Status:** Accepted (maintainer, 2026-12-20, the lock mechanism)
 **Date:** 2026-12-20
 **Amends:** [0132](0132-a-subagent-may-not-leave-processes-running-from-its-worktree.md)
 
