@@ -1,9 +1,10 @@
 import hashlib
 import json
 import random
+from pathlib import Path
 
 from fleet_worker.loop import JobFailed
-from fleet_worker.pass2 import claude_writer, cli, reference, refscore
+from fleet_worker.pass2 import claude_writer, cli, judge, reference, refscore
 
 
 def _doc(sid, briefs, producer="hand", kind="movie"):
@@ -470,6 +471,65 @@ def test_the_run_file_records_each_drafts_hash_and_the_draft_folder(tmp_path):
     assert r["draft"] == str(path.parent.parent)
     saved = json.loads((tmp_path / "data/ch1/scores/t.json").read_text(encoding="utf-8"))
     assert saved["scenes"]["ch1-s001"]["draft_sha256"] == want and saved["draft"] == r["draft"]
+
+
+def test_the_run_file_stores_the_draft_folder_as_an_absolute_path(tmp_path, monkeypatch):
+    data, drafts = _setup(tmp_path, _GOOD)
+    monkeypatch.chdir(tmp_path)
+    r = refscore.score_run(
+        data, "ch1", Path("drafts"), "t", 15.0, 0.3, judge_fn=lambda *a, **k: None
+    )
+    assert Path(r["draft"]).is_absolute() and Path(r["draft"]) == drafts.resolve()
+
+
+def test_a_draft_file_is_read_once_and_hashed_as_parsed(tmp_path, monkeypatch):
+    data, drafts = _setup(tmp_path, _GOOD)
+    path = drafts / "ch1-s001" / "pass2.json"
+    variants = [
+        json.dumps(_doc("ch1-s001", [f"Version {n}."], producer=None)).encode() for n in "AB"
+    ]
+    reads = []
+
+    def nth():  # every read of the draft returns a different file, as if it changed between reads
+        reads.append(1)
+        return variants[min(len(reads), 2) - 1]
+
+    real_bytes, real_text = Path.read_bytes, Path.read_text
+    monkeypatch.setattr(Path, "read_bytes", lambda s: nth() if s == path else real_bytes(s))
+    monkeypatch.setattr(
+        Path, "read_text", lambda s, *a, **k: nth().decode() if s == path else real_text(s, *a, **k)
+    )
+    seen = []
+
+    def fake(ref, d, descriptions, **k):
+        seen.append(d["entries"][0]["brief"])
+
+    r = refscore.score_run(data, "ch1", drafts, "t", 15.0, 0.3, judge_fn=fake)
+    assert len(reads) == 1 and seen == ["Version A."]
+    assert r["scenes"]["ch1-s001"]["draft_sha256"] == hashlib.sha256(variants[0]).hexdigest()
+
+
+def test_the_run_file_records_the_judge_version(tmp_path):
+    data, drafts = _setup(tmp_path, _GOOD)
+    r = refscore.score_run(data, "ch1", drafts, "t", 15.0, 0.3, judge_fn=lambda *a, **k: None)
+    assert r["judge"] == judge.VERSION
+    saved = json.loads((data / "ch1/scores/t.json").read_text(encoding="utf-8"))
+    assert saved["judge"] == judge.VERSION
+
+
+def test_agreement_counts_only_runs_of_the_current_judge_version(tmp_path, monkeypatch):
+    _run_file(tmp_path, "2026-12-19T010000Z", False, [{"agree": False}] * 4, judge="judge-v1")
+    _run_file(tmp_path, "2026-12-20T010000Z", False, [{"agree": False}] * 2)  # no field: judge-v1
+    _run_file(tmp_path, "2026-12-21T010000Z", True, [{"agree": True}] * 3, judge="judge-v2")
+    assert refscore.agreement(tmp_path, "ch1") == 0.0  # the current judge is judge-v1
+    monkeypatch.setattr(judge, "VERSION", "judge-v2")
+    assert refscore.agreement(tmp_path, "ch1") == 1.0
+    assert refscore.gate(tmp_path, "ch1") == (True, "passed")
+
+
+def test_a_run_without_a_judge_field_counts_as_judge_v1(tmp_path):
+    _run_file(tmp_path, "2026-12-21T010000Z", True, [{"agree": True}] * 4 + [{"agree": False}])
+    assert refscore.agreement(tmp_path, "ch1") == 0.8
 
 
 def test_a_multi_sentence_fragment_brief_is_a_fit_problem():

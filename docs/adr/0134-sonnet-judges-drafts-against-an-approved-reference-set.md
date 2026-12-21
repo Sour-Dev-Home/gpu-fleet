@@ -22,7 +22,9 @@ player hears. Design: `docs/superpowers/specs/2026-12-20-reference-set-and-score
 - **Local checks** score what needs no judgement: gap fit and fragments (pass 2's own rules), cue timing.
 - **The bar (v1):** coverage ≥ 90%, no false claims, every cue fits its gap, mean concise and timely ≥ 4/5. A full run
   waits until every reference scene passes. The maintainer spot-checks 2 judged cues per scene per run; the judge is
-  trusted while agreement stays ≥ 80%.
+  trusted while agreement stays ≥ 80%. Agreement pools the answers across reference versions (trust is about the
+  judge, not the reference) but counts only runs written by the current judge prompt version; each run file records
+  it, and a run without the field counts as judge-v1.
 
 ## Consequences
 - Each scoring run sends up to six scenes' derived text (draft and reference) to Anthropic, on the subscription: six
