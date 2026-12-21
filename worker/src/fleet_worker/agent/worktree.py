@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -73,14 +74,28 @@ _REGISTRY_LOCK = (
 )  # every registry file read-modify-write, across the jobs of this worker
 
 
-def add(repo: Path, root: Path, job_id: str, base: str, hooks_path: str | None) -> tuple[Path, str]:
-    """A new worktree for the job at `base`; (its path, its branch). Fetches origin once if `base` is unknown."""
+def add(
+    repo: Path,
+    root: Path,
+    job_id: str,
+    base: str,
+    hooks_path: str | None,
+    seed_files: tuple[str, ...] = (),
+) -> tuple[Path, str]:
+    """A new worktree for the job at `base`; (its path, its branch). Fetches origin once if `base` is unknown.
+    `seed_files` (ADR 0140) are copied in from `repo` before it returns; a bad seed fails the job and removes the
+    worktree."""
     with _ADD_LOCK:
-        return _add(repo, root, job_id, base, hooks_path)
+        return _add(repo, root, job_id, base, hooks_path, seed_files)
 
 
 def _add(
-    repo: Path, root: Path, job_id: str, base: str, hooks_path: str | None
+    repo: Path,
+    root: Path,
+    job_id: str,
+    base: str,
+    hooks_path: str | None,
+    seed_files: tuple[str, ...],
 ) -> tuple[Path, str]:
     if not has_commit(repo, base):
         _git("-C", str(repo), "fetch", "--quiet", "origin")
@@ -104,7 +119,57 @@ def _add(
                 f"git config core.hooksPath exit {set_hooks.returncode}",
                 retryable=True,
             )
+    copied: list[Path] = []
+    try:
+        _seed(repo, path, seed_files, copied)
+    except BaseException:
+        # claude never ran: no work to keep, and the rerun finds no stale branch. The job's own error is the one
+        # raised, whatever the cleanup does.
+        _discard_after_bad_seed(repo, path, branch, copied)
+        raise
     return path, branch
+
+
+def _discard_after_bad_seed(repo: Path, path: Path, branch: str, copied: list[Path]) -> None:
+    try:
+        discard(repo, path, branch)
+    except Exception as e:  # noqa: BLE001 - a git timeout must not replace the job's error
+        log.warning("agent worktree discard failed (%s)", type(e).__name__)
+    # a worktree that stayed (a lock, a timeout) is outside the registry, so cleanup() never takes it: at least
+    # the private copies must not stay in it. Only what _seed copied: a seed it refused may resolve outside the worktree
+    for target in copied:
+        try:
+            target.unlink(missing_ok=True)
+        except OSError as e:
+            log.warning("agent seed copy not deleted (%s)", type(e).__name__)
+
+
+def _seed(repo: Path, path: Path, seed_files: tuple[str, ...], copied: list[Path]) -> None:
+    """ADR 0140: copy each seed from the main checkout into the new worktree, byte for byte. Each must exist and be
+    git-ignored there, so no commit of the job can carry it. Every target written is appended to `copied` (also when
+    a later seed fails), so cleanup removes those and nothing else. Contents are never read or logged: only the path."""
+    for rel in seed_files:
+        source, target = repo / rel, path / rel
+        if not source.is_file():
+            raise JobFailed("bad_input", f"seed file missing: {rel}", retryable=False)
+        if not source.resolve().is_relative_to(
+            repo.resolve()
+        ):  # a symlink or junction out of the checkout
+            raise JobFailed("bad_input", f"seed file outside the repo: {rel}", retryable=False)
+        if not target.resolve().is_relative_to(path.resolve()):  # likewise in the worktree
+            raise JobFailed("bad_input", f"seed file outside the worktree: {rel}", retryable=False)
+        if _git("-C", str(path), "check-ignore", "-q", "--", rel).returncode != 0:
+            raise JobFailed("bad_input", f"seed file not git-ignored: {rel}", retryable=False)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            copied.append(
+                target
+            )  # before the copy: a copy that fails half way leaves a partial file
+            shutil.copyfile(source, target)
+        except OSError as e:
+            raise JobFailed(
+                "model_error", f"seed file not copied: {rel} ({type(e).__name__})", retryable=True
+            ) from None
 
 
 def head(path: Path) -> str:
@@ -112,7 +177,27 @@ def head(path: Path) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def save_and_push(path: Path, branch: str | None) -> bool:
+def committed_seed(path: Path, base: str, seed_files: tuple[str, ...]) -> str | None:
+    """ADR 0140: the first seed path that any commit of the job (base..HEAD) touches, or None. Every commit's own
+    paths, not the net diff: a seed added in one commit and removed in the next is still in the pushed history. Merges
+    are shown against each parent, and renames are not paired, so a path moved away is named too. Paths only; a git
+    failure counts as "cannot tell" and raises (JobFailed on a timeout, else model_error), so nothing is pushed."""
+    if not seed_files:
+        return None
+    r = _git("-C", str(path), "log", "--name-only", "--format=", "-z", "--no-renames",
+             "--diff-merges=separate", f"{base}..HEAD")  # fmt: skip
+    if r.returncode != 0:
+        raise JobFailed("model_error", f"git log exit {r.returncode}", retryable=True)
+    changed = {c.replace("\\", "/").casefold() for c in r.stdout.split("\0") if c}
+    for rel in seed_files:
+        if rel.replace("\\", "/").casefold() in changed:
+            return rel
+    return None
+
+
+def save_and_push(
+    path: Path, branch: str | None, base: str | None = None, seed_files: tuple[str, ...] = ()
+) -> bool:
     """ADR 0129, a job that stops for a decision: commit what the agent left uncommitted and push the job branch, so
     the work is safe while the question waits. The profile's hooks run on that commit (private-info, secret and key
     scans): `git add -A` can sweep up scratch files and logs. A hook that fixes files fails the commit once, so it is
@@ -133,6 +218,9 @@ def save_and_push(path: Path, branch: str | None) -> bool:
                     return False
                 if _git(*c, "commit", "--quiet", "-m", subject).returncode != 0:
                     return False
+        # the worker's own commit may carry a seed; with no base there is no way to tell
+        if seed_files and (not base or committed_seed(path, base, seed_files)):
+            return False
         target = f"HEAD:refs/heads/{branch}" if branch else "HEAD"
         return _git(*c, "push", "--quiet", "origin", target).returncode == 0
     except JobFailed:  # a git timeout

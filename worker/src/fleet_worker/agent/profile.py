@@ -4,7 +4,7 @@ code does not change.
 
     {"profiles": {"metaphor": {"repo": "...", "worktrees": "...", "claude_config_dir": "...", "claude": ["claude"],
       "hooks_path": "...", "check": "scripts/check.sh full", "handback_checks": [["bash", "..."]], "preflight": [["dotnet", "--version"]],
-      "after_job": [["dotnet", "build-server", "shutdown"]],
+      "after_job": [["dotnet", "build-server", "shutdown"]], "seed_files": ["extracted/game-build.txt"],
       "time_limit_minutes": 120, "usage_pause_minutes": 60, "usage_max_wait_minutes": 360}}}"""
 
 import hashlib
@@ -32,7 +32,9 @@ _KEYS = _REQUIRED | {
     "usage_max_wait_minutes",
     "builds",
     "peak_step",
+    "seed_files",
 }
+MAX_SEED_FILES = 20
 
 
 class BadProfiles(ValueError):
@@ -83,6 +85,8 @@ class Profile:
     # ADR 0130: the heaviest step a job of this profile runs (a key of observability/step-costs.json), from which the
     # worker predicts the job's memory peak before it leases one. None: the agent's own process tree only.
     peak_step: str | None = None
+    # ADR 0140: repo-relative, git-ignored files copied from `repo` into each new job worktree before claude starts
+    seed_files: tuple[str, ...] = ()
 
     @property
     def hold(self) -> str:
@@ -103,6 +107,26 @@ def _argv_lists(value, what: str) -> tuple[tuple[str, ...], ...]:
 
 def _opt(b: dict, key: str, what: str) -> tuple[str, ...]:
     return _strs(b[key], f"{what}: {key}") if b.get(key) else ()
+
+
+def _seed_files(value, what: str) -> tuple[str, ...]:
+    """ADR 0140: a list of at most MAX_SEED_FILES repo-relative paths; no drive, leading slash or `..`."""
+    if not (isinstance(value, list) and len(value) <= MAX_SEED_FILES):
+        raise BadProfiles(f"{what} is a list of at most {MAX_SEED_FILES} repo-relative paths")
+    for s in value:
+        if not (isinstance(s, str) and s):
+            raise BadProfiles(f"{what}: each entry is a non-empty string")
+        if s[0] in "/\\" or re.match(r"[A-Za-z]:", s):
+            raise BadProfiles(f"{what}: paths are relative to the repo (no drive or leading slash)")
+        if ".." in re.split(r"[/\\]", s):
+            raise BadProfiles(f"{what}: no '..' in a path")
+        if (
+            ":" in s
+        ):  # a drive, or an NTFS stream: Windows and git can disagree on which file it means
+            raise BadProfiles(f"{what}: no ':' in a path")
+        if any(c.endswith((".", " ")) for c in re.split(r"[/\\]", s)):
+            raise BadProfiles(f"{what}: no path component ends in a dot or a space")
+    return tuple(value)
 
 
 def _positive(value, what: str) -> float:
@@ -214,6 +238,7 @@ def load_profiles_from_bytes(data: bytes, file_name: str = "profiles") -> dict[s
             ),
             builds=tuple(parsed),
             peak_step=peak_step,
+            seed_files=_seed_files(p.get("seed_files", []), f"profile {name}: seed_files"),
         )
     return out
 

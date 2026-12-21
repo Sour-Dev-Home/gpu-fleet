@@ -10,6 +10,7 @@ from fleet_worker.agent import runner as agent_runner
 from fleet_worker.agent import worktree
 from fleet_worker.agent.profile import load_profiles
 from fleet_worker.agent.runner import make_agent
+from fleet_worker.loop import JobFailed
 from test_agent_followup import follow_up
 from test_agent_runner import PR, calls, run
 from test_agent_runner import make_runner as _make_runner
@@ -370,3 +371,245 @@ def test_cleanup_keeps_a_decision_worktree_for_seven_days_like_a_failed_attempt(
         "agent-q"
     ]  # a week on: removed, the branch stays
     assert not (env / "wt" / "agent-q").exists()
+
+
+def seeded(env, monkeypatch, mode, gh=None, stop=None):
+    """A profile with one seed file the fake agent force-adds to its commit (ADR 0140); a bare origin to push to.
+    The PR stop is a stub that asks nothing (never the real gh, which depends on GH_REPO and the login); a test of
+    the stop itself passes `gh`, a subprocess.run stand-in the real gh_stop_pr then runs through."""
+    from fleet_worker.agent import github
+
+    monkeypatch.setenv("FAKE_CLAUDE_FORCE_ADD", "secret.txt")
+    stop = stop or (lambda wt, branch, message: None)
+    if gh is not None:
+        monkeypatch.setattr(github.subprocess, "run", gh)
+        stop = github.gh_stop_pr
+    runner, repo, _ = make_runner(
+        env, monkeypatch, mode=mode, seed_files=["secret.txt"], pr_stop=stop
+    )
+    remote = with_remote(env, repo)
+    (repo / ".gitignore").write_text("secret.txt\n", encoding="utf-8")
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "ignore", cwd=repo)
+    (repo / "secret.txt").write_text("private", encoding="utf-8")
+    return runner, git("rev-parse", "HEAD", cwd=repo), remote
+
+
+@pytest.mark.parametrize("mode", ["ok", "decision"])
+def test_a_job_that_commits_a_seed_file_fails_and_pushes_nothing(env, monkeypatch, mode):
+    runner, base, remote = seeded(env, monkeypatch, mode)
+    hb = run(
+        runner, brief_bytes(base)
+    )  # a hand-back, not a /fail: the job is not rerun on a new branch
+    assert (hb["outcome"], hb["reason"]) == ("failed", "bad_input")
+    assert "private" not in json.dumps(hb)
+    assert git("branch", "--list", cwd=remote) == ""
+
+
+@pytest.mark.parametrize("mode", ["ok", "decision"])
+def test_a_seed_committed_and_removed_again_is_still_found(env, monkeypatch, mode):
+    # base..HEAD compares trees and sees nothing; the history that would be pushed still carries the seed
+    monkeypatch.setenv("FAKE_CLAUDE_ADD_THEN_REMOVE", "secret.txt")
+    runner, base, remote = seeded(env, monkeypatch, mode)
+    monkeypatch.delenv("FAKE_CLAUDE_FORCE_ADD")
+    hb = run(runner, brief_bytes(base))
+    assert (hb["outcome"], hb["reason"]) == ("failed", "bad_input")
+    assert git("branch", "--list", cwd=remote) == ""
+
+
+def test_the_worker_commit_that_sweeps_a_seed_in_is_not_pushed(env, monkeypatch):
+    # the agent leaves .gitignore edited and uncommitted, so the worker's own `git add -A` takes the seed in
+    monkeypatch.setenv("FAKE_CLAUDE_DROP_IGNORE", "1")
+    runner, base, remote = seeded(env, monkeypatch, "decision")
+    monkeypatch.delenv("FAKE_CLAUDE_FORCE_ADD")
+    hb = run(runner, brief_bytes(base))
+    assert (hb["outcome"], hb["reason"]) == ("failed", "bad_input")
+    assert git("branch", "--list", cwd=remote) == ""
+
+
+CANNOT_CHECK = (
+    "Closed by the fleet worker: the seed-file check could not run. Its contents must not merge until a person "
+    "checks the branch."
+)
+
+
+def test_a_follow_up_with_no_recorded_base_cannot_check_seeds_and_fails_bad_input(env, monkeypatch):
+    runner, base, _ = seeded(env, monkeypatch, "ok")
+    monkeypatch.delenv("FAKE_CLAUDE_FORCE_ADD")
+    run(runner, brief_bytes(base), job_id="agent-q")
+    reg = worktree.Registry(env / "wt" / "registry.json")
+    jobs = reg._read()  # an entry from before the base was recorded
+    del jobs["agent-q"][0]["base"]
+    reg._write(jobs)
+    hb = run(runner, follow_up("agent-q", "more"), job_id="agent-r")
+    assert (hb["outcome"], hb["reason"]) == ("failed", "bad_input")
+
+
+def test_a_follow_up_with_no_recorded_base_stops_the_pr(env, monkeypatch):
+    gh = StubGh()
+    runner, base, _ = seeded(env, monkeypatch, "ok", gh=gh)
+    monkeypatch.delenv("FAKE_CLAUDE_FORCE_ADD")
+    run(runner, brief_bytes(base), job_id="agent-q")
+    gh.calls.clear()
+    reg = worktree.Registry(env / "wt" / "registry.json")
+    jobs = reg._read()
+    del jobs["agent-q"][0]["base"]
+    reg._write(jobs)
+    hb = run(runner, follow_up("agent-q", "more"), job_id="agent-r")
+    assert (hb["outcome"], hb["reason"]) == ("failed", "bad_input")
+    assert hb["pr_stopped"] is True
+    close = next(c for c in gh.calls if c[:2] == ["pr", "close"])
+    assert close[close.index("--comment") + 1] == CANNOT_CHECK
+
+
+def test_a_scan_that_cannot_run_stops_the_pr_and_keeps_its_own_reason(env, monkeypatch):
+    gh = StubGh()
+    runner, base, _ = seeded(env, monkeypatch, "ok", gh=gh)
+
+    def broken(path, base, seeds):
+        raise JobFailed("model_error", "git log exit 128", retryable=True)
+
+    monkeypatch.setattr(worktree, "committed_seed", broken)
+    hb = run(runner, brief_bytes(base))
+    assert (hb["outcome"], hb["reason"]) == ("failed", "model_error")
+    assert hb["pr_stopped"] is True
+    close = next(c for c in gh.calls if c[:2] == ["pr", "close"])
+    assert close[close.index("--comment") + 1] == CANNOT_CHECK
+
+
+class StubGh:
+    """subprocess.run for the gh helpers: records each call; `fail` is a gh subcommand that exits 1 (`fail_call`:
+    only on its Nth call). One PR (#9): open with auto-merge on until a merge --disable-auto / close succeeds.
+    `no_pr`: the branch has none."""
+
+    real = staticmethod(subprocess.run)  # git and the fake claude go through the same module
+    URL = "https://github.invalid/o/r/pull/9"
+
+    def __init__(self, fail=None, fail_call=None, no_pr=False):
+        self.calls, self.fail, self.fail_call, self.no_pr = [], fail, fail_call, no_pr
+        self.open, self.auto, self.seen = True, True, {}
+
+    def __call__(self, cmd, **kw):
+        if cmd[0] != "gh":
+            return self.real(cmd, **kw)
+        self.calls.append(cmd[1:])
+        sub = " ".join(cmd[1:3])
+        self.seen[sub] = self.seen.get(sub, 0) + 1
+        if sub == self.fail and self.fail_call in (None, self.seen[sub]):
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+        if sub == "pr list":
+            rows = [] if self.no_pr else [{"number": 9, "url": self.URL, "state": "OPEN" if self.open else "CLOSED",
+                                           "autoMergeRequest": {"mergeMethod": "SQUASH"} if self.auto else None}]  # fmt: skip
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(rows), "")
+        if sub == "pr merge":
+            self.auto = False
+        if sub == "pr close":
+            self.open = False
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+
+def test_a_seed_hit_turns_auto_merge_off_closes_the_pr_and_records_it(env, monkeypatch):
+    gh = StubGh()
+    runner, base, _ = seeded(env, monkeypatch, "ok", gh=gh)
+    hb = run(runner, brief_bytes(base))
+    assert (hb["outcome"], hb["reason"]) == ("failed", "bad_input")
+    assert hb["pr"]["number"] == 9 and hb["auto_merge"] is False
+    assert hb["pr_stopped"] is True
+    merge = next(c for c in gh.calls if c[:2] == ["pr", "merge"])
+    assert merge[2:] == ["9", "--disable-auto"]
+    close = next(c for c in gh.calls if c[:2] == ["pr", "close"])
+    assert close[2] == "9" and "--comment" in close
+    comment = close[close.index("--comment") + 1]
+    assert comment == (
+        "Closed by the fleet worker: a seed file was committed (path: secret.txt). "
+        "Its contents must not merge."
+    )
+    assert gh.calls.index(merge) < gh.calls.index(close)
+    (attempt,) = worktree.Registry(env / "wt" / "registry.json").attempts("agent-0123")
+    assert attempt["pr"] == 9
+
+
+@pytest.mark.parametrize(
+    "fail, fail_call, pr_number, stopped, auto_merge",
+    [
+        # cannot even find the PR: "could not tell", never "stopped" (the PR is the lookup stub's #7, found as usual)
+        ("pr list", 1, 7, None, True),
+        ("pr merge", None, 9, False, True),  # auto-merge is still on
+        ("pr close", None, 9, False, False),  # still open
+        (
+            "pr list",
+            2,
+            9,
+            None,
+            True,
+        ),  # the re-read fails: what it knew before the stop, "could not tell"
+    ],
+)
+def test_a_gh_step_that_fails_while_stopping_the_pr_never_claims_stopped(
+    env, monkeypatch, fail, fail_call, pr_number, stopped, auto_merge
+):
+    runner, base, _ = seeded(env, monkeypatch, "ok", gh=StubGh(fail=fail, fail_call=fail_call))
+    hb = run(runner, brief_bytes(base))
+    assert (hb["outcome"], hb["reason"]) == (
+        "failed",
+        "bad_input",
+    )  # the real reason is never hidden
+    assert (hb["pr"] and hb["pr"]["number"], hb["pr_stopped"], hb["auto_merge"]) == (
+        pr_number,
+        stopped,
+        auto_merge,
+    )
+
+
+def test_the_hand_back_reports_the_prs_state_as_gh_reads_it_again(env, monkeypatch):
+    class Merged(StubGh):  # the PR merged between the two reads: auto-merge was not stopped in time
+        def __call__(self, cmd, **kw):
+            r = super().__call__(cmd, **kw)
+            if cmd[0] == "gh" and cmd[1:3] == ["pr", "list"] and self.seen["pr list"] == 2:
+                r.stdout = json.dumps(
+                    [{"number": 9, "url": self.URL, "state": "MERGED", "autoMergeRequest": None}]
+                )
+            return r
+
+    runner, base, _ = seeded(env, monkeypatch, "ok", gh=Merged())
+    hb = run(runner, brief_bytes(base))
+    assert (hb["pr"]["number"], hb["pr_stopped"]) == (9, False)
+
+
+def test_a_branch_with_no_pr_has_nothing_open_to_stop(env, monkeypatch):
+    gh = StubGh(no_pr=True)
+    runner, base, _ = seeded(env, monkeypatch, "ok", gh=gh)
+    hb = run(runner, brief_bytes(base))
+    assert (hb["reason"], hb["pr_stopped"]) == ("bad_input", True)
+    assert not [c for c in gh.calls if c[:2] in (["pr", "merge"], ["pr", "close"])]
+
+
+def test_a_gh_that_raises_never_hides_bad_input_and_is_not_stopped(env, monkeypatch):
+    real = subprocess.run
+
+    def boom(cmd, **k):
+        if cmd[0] != "gh":
+            return real(cmd, **k)
+        raise FileNotFoundError("gh")
+
+    runner, base, _ = seeded(env, monkeypatch, "ok", gh=boom)
+    hb = run(runner, brief_bytes(base))
+    assert (hb["outcome"], hb["reason"], hb["pr_stopped"]) == ("failed", "bad_input", None)
+
+
+@pytest.mark.parametrize("value", [1, 0, 0.0, "yes"])
+def test_a_stop_answer_that_is_not_a_real_bool_is_reported_as_unknown(env, monkeypatch, value):
+    # 1 == True, so `in (True, False)` let 1, 0 and 0.0 through as if gh had said stopped or not
+    stop = lambda wt, branch, message: {
+        "number": 9,
+        "url": "u",
+        "auto_merge": False,
+        "stopped": value,
+    }
+    runner, base, _ = seeded(env, monkeypatch, "ok", stop=stop)
+    assert run(runner, brief_bytes(base))["pr_stopped"] is None
+
+
+def test_a_job_that_hands_back_without_a_seed_has_no_pr_stopped_field(env, monkeypatch):
+    runner, _repo, base = make_runner(env, monkeypatch, mode="ok")
+    assert "pr_stopped" not in run(runner, brief_bytes(base))

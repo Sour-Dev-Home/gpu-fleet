@@ -32,7 +32,7 @@ def env(tmp_path, monkeypatch):
 
 def make_runner(
     tmp_path, monkeypatch, mode="ok", clock=time.monotonic, pr_lookup=lambda wt, branch: PR, wall=None,
-    **profile
+    pr_stop=lambda wt, branch, message: None, **profile
 ):  # not `setup`: pytest reserves that name  # fmt: skip
     monkeypatch.setenv("FAKE_CLAUDE_MODE", mode)
     repo, base = make_repo(tmp_path)
@@ -40,7 +40,9 @@ def make_runner(
     extra = {"wall": wall} if wall else {}
     # no test asks the real gh: the job's PR list is empty unless a test says otherwise
     extra.setdefault("pr_list", lambda repo, job_id: [])
-    runner = make_agent(profiles, pr_lookup=pr_lookup, worker_name="laptop", clock=clock, **extra)
+    # nor the real gh stopping a PR (ADR 0140): a test of that passes its own `pr_stop`
+    runner = make_agent(profiles, pr_lookup=pr_lookup, pr_stop=pr_stop, worker_name="laptop", clock=clock,
+                        **extra)  # fmt: skip
     return runner, repo, base
 
 
@@ -596,4 +598,32 @@ def test_a_preflight_that_raises_not_oserror_still_abandons_the_worktree(env, mo
     monkeypatch.setattr(agent_runner, "run_command", boom)
     with pytest.raises(ValueError):
         run(runner, brief_bytes(base))
+    no_attempt_left(env, repo)
+
+
+def test_the_profiles_seed_files_reach_worktree_add(env, monkeypatch):
+    runner, _repo, base = make_runner(env, monkeypatch, seed_files=["secret.txt", "a/b.txt"])
+    seen = []
+    real_add = worktree.add
+
+    def spy(*a, **k):
+        seen.append((a, k))
+        return real_add(*a, **k)
+
+    monkeypatch.setattr(worktree, "add", spy)
+    with pytest.raises(
+        JobFailed
+    ):  # the seeds are missing here; this test is only about what add was given
+        run(runner, brief_bytes(base))
+    ((a, k),) = seen
+    assert ("secret.txt", "a/b.txt") in (*a, *k.values())
+
+
+def test_a_missing_seed_file_fails_before_claude_and_leaves_nothing(env, monkeypatch):
+    clock = RunClock(monkeypatch, claude_seconds=0)
+    runner, repo, base = make_runner(env, monkeypatch, clock=clock, seed_files=["secret.txt"])
+    with pytest.raises(JobFailed) as e:
+        run(runner, brief_bytes(base))
+    assert (e.value.reason, e.value.retryable) == ("bad_input", False)
+    assert "seed file missing: secret.txt" in str(e.value) and clock.given == []
     no_attempt_left(env, repo)
