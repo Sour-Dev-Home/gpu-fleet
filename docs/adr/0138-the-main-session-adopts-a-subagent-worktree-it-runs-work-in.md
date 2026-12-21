@@ -1,6 +1,6 @@
 # 0138. The main session adopts a subagent worktree it runs work in
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-21)
 **Date:** 2026-12-21
 **Amends:** [0133](0133-the-main-session-checks-subagent-worktrees-for-leftovers-at-its-own-stop.md)
 
