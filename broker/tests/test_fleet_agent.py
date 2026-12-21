@@ -987,6 +987,7 @@ def test_timeline_prints_model_against_tool_kinds_slowest_and_overhead(tmp_path,
     assert agent.main(["timeline", "agent-1"], env) == 0
     out = capsys.readouterr().out
     assert "model 600.0 s (60%)" in out and "tools 400.0 s (40%)" in out
+    assert "can overlap" in out  # model and tool spans may overlap, so the shares are of their sum
     assert out.index("build") < out.index("Read")  # by_kind, biggest first
     assert "3 calls" in out and "300.0 s" in out
     assert "slowest" in out and "check" in out and "90.5 s" in out

@@ -4,6 +4,7 @@ blocks (`tool_use_id`). Metadata only: no command text, path or secret may reach
 
 import json
 import logging
+from datetime import UTC, datetime
 
 import pytest
 from fleet_worker.agent import timeline
@@ -120,6 +121,14 @@ def test_only_the_ten_slowest_calls_are_listed(tmp_path):
         ("scripts/check.sh && git push", "check"), ("git add . && dotnet build", "build"),
         ("dotnet build && dotnet test", "build"), ("gh pr create && git push", "gh"),
         ("ls -la", "other"), ("echo github", "other"), ("git", "other"), ("", "other"),
+        # ADR 0139 review: quoted text and file names are not commands; paths may prefix git and gh.
+        # `bash -c "..."` is not unwrapped: its quoted body is dropped like any quoted text, so it is other.
+        ('git commit -m "fix pytest flake"', "git"), ('gh pr create --body "ran dotnet build"', "gh"),
+        ("cat scripts/check.sh", "other"), ("/usr/bin/git status", "git"), ('bash -c "gh pr view"', "other"),
+        ("cat x/check.sh", "other"), ("./scripts/check.sh", "check"), ("C:\\Git\\bin\\git.exe log", "git"),
+        ("grep -n pytest notes.md", "other"), ("cd worker && uv run pytest -q", "test"),
+        ("python -m pytest -q", "test"), ("echo 'a && dotnet build'", "other"),
+        ("git status | tail -3", "git"), ("FOO=1 dotnet test", "test"),
     ],
 )  # fmt: skip
 def test_bash_kinds(command, kind):
@@ -128,7 +137,7 @@ def test_bash_kinds(command, kind):
 
 def test_other_tools_use_their_sanitized_name_and_a_bad_bash_input_is_other():
     assert timeline.tool_kind("Read", {}) == "Read"
-    assert timeline.tool_kind("mcp__fleet__tool", {}) == "mcp__fleet__tool"
+    assert timeline.tool_kind("mcp__fleet__tool", {}) == "mcp__fleet"
     assert timeline.tool_kind("Ed it/../x\n", {}) == "Edit..x"
     assert timeline.tool_kind("///", {}) == "unknown"
     assert timeline.tool_kind("Bash", None) == "other"
@@ -193,3 +202,99 @@ def test_an_unexpected_shape_gives_null_and_one_warning(tmp_path, caplog):
         )
     assert got is None and len(caplog.records) == 1
     assert SECRET not in caplog.text
+
+
+def session_log(tmp_path, events):
+    d = tmp_path / "cfg" / "projects" / "enc"
+    d.mkdir(parents=True)
+    p = log_of(d, events)
+    return p.rename(d / "sess.jsonl")
+
+
+DAY_BEFORE = "2026-12-20"
+
+
+def test_a_follow_up_job_counts_only_its_own_events_not_the_sessions_earlier_ones(tmp_path):
+    earlier = [prompt(0), reply(5, ("a", "Bash", bash("pytest"))), result(25, "a"), reply(30)]
+    for e in (
+        earlier
+    ):  # job A ran a day before; `claude --resume` keeps its history in the same session log
+        e["timestamp"] = e["timestamp"].replace("2026-12-21", DAY_BEFORE)
+    mine = [prompt(100), reply(102, ("b", "Read", {})), result(104, "b"), reply(105)]
+    p = log_of(tmp_path, [*earlier, *mine])
+    since = datetime(
+        2026, 12, 21, 10, 1, 30, tzinfo=UTC
+    ).timestamp()  # job B's start, between the two
+    t = timeline.read_timeline(p, since=since)
+    assert (t["model_seconds"], t["tool_seconds"]) == (2.0 + 1.0, 2.0)
+    assert list(t["by_kind"]) == ["Read"]
+    assert timeline.read_timeline(p)["tool_seconds"] > 2.0  # with no start, both jobs are seen
+    with pytest.raises(ValueError):
+        timeline.read_timeline(p, since=since + 3600)  # nothing at or after the start
+
+
+def test_build_timeline_passes_the_job_start_on(tmp_path):
+    session_log(tmp_path, [prompt(0), reply(3), prompt(100), reply(102)])
+    since = datetime(2026, 12, 21, 10, 1, 30, tzinfo=UTC).timestamp()
+    doc = timeline.build_timeline(
+        tmp_path / "cfg", "sess", {"to_first_claude_seconds": 0, "checks_seconds": 0}, "j", since
+    )
+    assert doc["model_seconds"] == 2.0
+
+
+def test_a_missing_overhead_value_is_zero_seconds(tmp_path):
+    session_log(tmp_path, [prompt(0), reply(3)])
+    doc = timeline.build_timeline(tmp_path / "cfg", "sess", {"checks_seconds": 2}, "j")
+    assert doc["overhead"] == {"to_first_claude_seconds": 0.0, "checks_seconds": 2.0}
+
+
+@pytest.mark.parametrize("bad", [None, "soon", [1]])
+def test_a_non_numeric_overhead_gives_null_and_one_warning_never_an_error(tmp_path, caplog, bad):
+    session_log(tmp_path, [prompt(0), reply(3)])
+    with caplog.at_level(logging.WARNING):
+        got = timeline.build_timeline(
+            tmp_path / "cfg", "sess", {"to_first_claude_seconds": bad, "checks_seconds": 1}, "j"
+        )
+    assert got is None
+    assert [r.getMessage().split(" (")[0] for r in caplog.records] == ["agent timeline skipped"]
+
+
+def test_events_with_no_zone_or_an_unrepresentable_time_are_skipped_not_fatal(tmp_path):
+    naive = prompt(0) | {"timestamp": "2026-12-21T10:00:00"}  # would be read as local time
+    year_one = reply(1) | {
+        "timestamp": "0001-01-01T00:00:00"
+    }  # naive year 1: OSError from timestamp()
+    t = timeline.read_timeline(log_of(tmp_path, [naive, year_one, prompt(10), reply(14)]))
+    assert t["model_seconds"] == 4.0
+    (tmp_path / "x").mkdir()
+    with pytest.raises(
+        ValueError
+    ):  # a log of only zone-less events is foreign: null for the caller
+        timeline.read_timeline(log_of(tmp_path / "x", [naive, year_one]))
+
+
+def test_a_timestamp_that_cannot_be_converted_skips_the_event(monkeypatch):
+    class Boom(datetime):
+        def timestamp(self):
+            raise OSError("out of range")
+
+    monkeypatch.setattr(timeline, "datetime", Boom)
+    assert timeline._when({"timestamp": ts(0)}) is None
+
+
+def test_an_mcp_tool_name_is_reduced_to_its_server():
+    assert timeline.tool_kind(f"mcp__fleet__{SECRET}", {}) == "mcp__fleet"
+    assert timeline.tool_kind("mcp__claude_ai_X__do_it", {}) == "mcp__claude_ai_X"
+    assert timeline.tool_kind("mcp__", {}) == "mcp__"
+
+
+def test_sidechain_events_are_not_counted(tmp_path):
+    side_use = reply(2, ("s", "Bash", bash("pytest"))) | {"isSidechain": True}
+    side_result = result(50, "s") | {"isSidechain": True}
+    p = log_of(
+        tmp_path,
+        [prompt(0), side_use, reply(3, ("a", "Read", {})), result(4, "a"), side_result, reply(6)],
+    )
+    t = timeline.read_timeline(p)
+    assert list(t["by_kind"]) == ["Read"]
+    assert (t["model_seconds"], t["tool_seconds"]) == (3.0 + 2.0, 1.0)

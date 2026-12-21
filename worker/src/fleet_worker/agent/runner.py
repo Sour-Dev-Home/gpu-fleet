@@ -757,7 +757,8 @@ def make_agent(
             return _handback(job, brief, profile, seen["doc"], path, session, pr, seen["stamp"], name, waited[0],
                              outcome, reason, decision, pushed,
                              {**timing(), "timeline": timeline.build_timeline(profile.claude_config_dir, session,
-                                                                              overhead, job.job_id)})  # fmt: skip
+                                                                              overhead, job.job_id,
+                                                                              wall_started)})  # fmt: skip
 
         def work() -> bytes:
             # Spec failure table: from here a failure completes the job with a failure hand-back, so it is not rerun

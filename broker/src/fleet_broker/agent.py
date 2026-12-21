@@ -840,6 +840,7 @@ def timeline(a: argparse.Namespace, env: dict[str, str]) -> int:
     model, tools = _num(t.get("model_seconds")), _num(t.get("tool_seconds"))
     whole = (model + tools) or 1.0
     print(f"model {model:.1f} s ({model / whole:.0%}), tools {tools:.1f} s ({tools / whole:.0%})")
+    print("(model and tool time can overlap, so together they can exceed the job's elapsed time)")
     by_kind = t.get("by_kind") if isinstance(t.get("by_kind"), dict) else {}
     rows = [(str(k)[:100], v) for k, v in by_kind.items() if isinstance(v, dict)]
     print("by kind:")

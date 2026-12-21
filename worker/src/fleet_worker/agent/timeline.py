@@ -19,45 +19,88 @@ TIMELINE_KEYS = frozenset({"model_seconds", "tool_seconds", "by_kind", "slowest"
 OVERHEAD_KEYS = frozenset({"to_first_claude_seconds", "checks_seconds"})
 SLOWEST = 10
 
-# first match wins, in this order, so `scripts/check.sh && git push` is a check
-_BASH_KINDS = (
-    (
-        "check",
-        re.compile(r"scripts[/\\]check\b|check-full|(?:^|[\s/\\])check\.(?:sh|ps1|py|mjs)\b"),
-    ),
-    ("gate", re.compile(r"scripts[/\\]heavy\b")),
-    ("build", re.compile(r"\bdotnet\s+build\b|\bmsbuild\b", re.IGNORECASE)),
-    (
-        "test",
-        re.compile(r"\bdotnet\s+test\b|\bpytest\b|\b(?:npm|npx)\s+(?:run\s+)?test\b|\bvitest\b"),
-    ),
-    ("gh", re.compile(r"(?:^|[\s;&|(])gh\s")),
-    ("git", re.compile(r"(?:^|[\s;&|(])git\s")),
-)
+# When a chained command has several real runs, the earliest kind in this order names it, so
+# `scripts/check.sh && git push` is a check.
+_ORDER = ("check", "gate", "build", "test", "gh", "git")
+_QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
+_SEGMENTS = re.compile(r"&&|\|\||[;|\n]")
+_ASSIGN = re.compile(r"[A-Za-z_]\w*=\S*$")
+_INTERPRETERS = frozenset({"bash", "sh", "pwsh", "powershell", "python", "python3", "node"})
+_CHECK = re.compile(r"(?:^|/)check(?:-full)?\.(?:sh|ps1|py|mjs)$|(?:^|/)scripts/check(?:-full)?$")
+_GATE = re.compile(r"(?:^|/)scripts/heavy(?:\.\w+)?$")
+
+
+def _base(word: str) -> str:
+    name = word.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name.removesuffix(".exe")
+
+
+def _segment_kind(words: list[str]) -> str | None:
+    while words and (_ASSIGN.match(words[0]) or words[0] == "("):
+        words = words[1:]
+    if words and words[0].startswith("("):
+        words = [words[0][1:], *words[1:]]
+    if words and _base(words[0]) in _INTERPRETERS:  # `bash scripts/check.sh`, `python -m pytest`
+        words = [w for w in words[1:] if not w.startswith("-")]
+    if len(words) >= 2 and _base(words[0]) == "uv" and words[1] == "run":
+        words = words[2:]
+    if not words:
+        return None
+    head, rest = words[0].replace("\\", "/"), words[1:]
+    base = _base(head)
+    if _CHECK.search(head):
+        return "check"
+    if _GATE.search(head):
+        return "gate"
+    if base == "msbuild" or (base == "dotnet" and rest[:1] == ["build"]):
+        return "build"
+    if (
+        base in ("pytest", "vitest")
+        or (base == "dotnet" and rest[:1] == ["test"])
+        or (base in ("npm", "npx") and (rest[:1] == ["test"] or rest[:2] == ["run", "test"]))
+        or (base == "npx" and rest[:1] in (["vitest"], ["pytest"]))
+    ):
+        return "test"
+    if base in ("gh", "git") and rest:
+        return base
+    return None
 
 
 def bash_kind(command: object) -> str:
-    """The kind of a Bash command: check, gate, build, test, gh, git or other. Only the kind is kept."""
-    if isinstance(command, str):
-        for kind, pattern in _BASH_KINDS:
-            if pattern.search(command):
-                return kind
-    return "other"
+    """The kind of a Bash command: check, gate, build, test, gh, git or other. Only the kind is kept. Quoted text is
+    dropped first (so `bash -c "gh pr view"` is other: it is not unwrapped), the command is split at `&&`, `||`, `;`,
+    `|` and newlines, and each segment is named by the program it starts with, not by words elsewhere in it."""
+    if not isinstance(command, str):
+        return "other"
+    kinds = set()
+    for seg in _SEGMENTS.split(_QUOTED.sub('""', command)):
+        kind = _segment_kind(seg.split())
+        if kind:
+            kinds.add(kind)
+    return next((k for k in _ORDER if k in kinds), "other")
 
 
 def tool_kind(name: str, tool_input: object) -> str:
     if name == "Bash":
         return bash_kind(tool_input.get("command") if isinstance(tool_input, dict) else None)
-    return _TOOL_UNSAFE.sub("", name)[:MAX_TOOL_CHARS] or "unknown"
+    clean = _TOOL_UNSAFE.sub("", name)[:MAX_TOOL_CHARS] or "unknown"
+    if clean.startswith(
+        "mcp__"
+    ):  # the tool part of an MCP name is the server's own text: keep the server only
+        clean = "mcp__" + clean[5:].split("__", 1)[0]
+    return clean
 
 
 def _when(ev: dict) -> float | None:
+    """Epoch seconds, or None for a stamp that is missing, has no zone (it would be read as local time), or cannot be
+    converted (naive year 1 raises OSError)."""
     raw = ev.get("timestamp")
     if not isinstance(raw, str):
         return None
     try:
-        return datetime.fromisoformat(raw).timestamp()
-    except ValueError:
+        when = datetime.fromisoformat(raw)
+        return when.timestamp() if when.tzinfo is not None else None
+    except (ValueError, OverflowError, OSError):
         return None
 
 
@@ -73,9 +116,12 @@ def _union(spans: list[tuple[float, float]]) -> float:
     return total
 
 
-def read_timeline(path: Path) -> dict:
+def read_timeline(path: Path, since: float | None = None) -> dict:
     """{model_seconds, tool_seconds, by_kind, slowest} from the session log at `path`. Lines that do not parse are
-    skipped. ValueError when no event carries a readable timestamp (an empty or foreign file); OSError if unreadable."""
+    skipped, and so are events stamped before `since` (epoch seconds: the job's start; a resumed session's log holds
+    the earlier jobs' events too) or with no zone. Model and tool spans can overlap when a tool starts before its
+    assistant message ends, so model plus tool seconds can exceed the elapsed time. ValueError when no event carries a
+    readable timestamp (an empty or foreign file); OSError if unreadable."""
     model, anchor, last_reply = 0.0, None, None
     open_calls: dict[str, tuple[str, float]] = {}  # tool_use id -> (kind, start)
     calls: list[tuple[str, float, float]] = []  # (kind, start, end)
@@ -95,7 +141,11 @@ def read_timeline(path: Path) -> dict:
             if not isinstance(ev, dict) or ev.get("isSidechain") is True:
                 continue
             kind, at = ev.get("type"), _when(ev)
-            if at is None or kind not in ("assistant", "user"):
+            if (
+                at is None
+                or kind not in ("assistant", "user")
+                or (since is not None and at < since)
+            ):
                 continue
             seen += 1
             msg = ev.get("message")
@@ -142,16 +192,19 @@ def read_timeline(path: Path) -> dict:
     }
 
 
-def build_timeline(config_dir: Path, session: str, overhead: dict, job_id: str) -> dict | None:
-    """The hand-back's `timeline`: the log's split plus the worker's own `overhead` seconds; None, with one warning
-    (the error's type only), when the log is missing, unreadable or not in the shape expected."""
+def build_timeline(
+    config_dir: Path, session: str, overhead: dict, job_id: str, since: float | None = None
+) -> dict | None:
+    """The hand-back's `timeline`: the log's split (events from `since`, the job's start, on) plus the worker's own
+    `overhead` seconds; None, with one warning (the error's type only), when the log is missing, unreadable, not in the
+    shape expected, or the overhead is not numeric."""
     try:
         found = find_transcript(config_dir, session)
         if found is None:
             raise FileNotFoundError("no session log")
-        doc = read_timeline(found)
+        doc = read_timeline(found, since)
+        doc["overhead"] = {k: round(float(overhead.get(k, 0.0)), 1) for k in sorted(OVERHEAD_KEYS)}
     except Exception as e:  # noqa: BLE001 - the timeline must never affect the job
         log.warning("agent timeline skipped (%s)", type(e).__name__, extra={"job_id": job_id})
         return None
-    doc["overhead"] = {k: round(float(overhead[k]), 1) for k in sorted(OVERHEAD_KEYS)}
     return doc

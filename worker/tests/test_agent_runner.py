@@ -5,6 +5,7 @@ import subprocess
 import sys
 import time
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 from agent_fixtures import GIT_ENV, brief_bytes, git, make_repo, sha, write_profiles
@@ -143,7 +144,13 @@ def test_the_hand_back_carries_the_timeline_with_the_workers_own_overhead(env, m
         lambda profile, cwd: clock.__setattr__("now", clock.now + 3) or None,
     )
     monkeypatch.setattr(agent_runner, "run_checks", lambda profile, cwd, seconds=0: clock.__setattr__("now", clock.now + 7) or (True, ""))  # fmt: skip
-    runner, _repo, base = make_runner(env, monkeypatch, clock=clock)
+    # the job began at 09:59:00 on the log's day; a follow-up's session log also holds the day before's job
+    began = datetime(2026, 12, 21, 9, 59, tzinfo=UTC).timestamp()
+    earlier = [
+        {**x, "timestamp": x["timestamp"].replace("2026-12-21", "2026-12-20")} for x in lines
+    ]
+    log.write_text("\n".join(json.dumps(x) for x in [*earlier, *lines]) + "\n", encoding="utf-8")
+    runner, _repo, base = make_runner(env, monkeypatch, clock=clock, wall=lambda: began)
     hb = run(runner, brief_bytes(base))
     assert hb["timeline"] == {
         "model_seconds": 10.0, "tool_seconds": 30.0,
