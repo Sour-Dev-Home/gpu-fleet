@@ -527,6 +527,22 @@ def test_agreement_counts_only_runs_of_the_current_judge_version(tmp_path, monke
     assert refscore.gate(tmp_path, "ch1") == (True, "passed")
 
 
+def test_gate_refuses_a_latest_run_scored_by_an_older_judge(tmp_path, monkeypatch):
+    _run_file(tmp_path, "2026-12-21T010000Z", True, [{"agree": True}] * 4, judge="judge-v0")
+    assert refscore.gate(tmp_path, "ch1") == (
+        False,
+        "latest run scored by an older judge; score again",
+    )
+    # a run without the field is judge-v1: fine now, older once the judge moves to v2
+    _run_file(tmp_path, "2026-12-22T010000Z", True, [{"agree": True}] * 4)
+    assert refscore.gate(tmp_path, "ch1") == (True, "passed")
+    monkeypatch.setattr(judge, "VERSION", "judge-v2")
+    assert refscore.gate(tmp_path, "ch1") == (
+        False,
+        "latest run scored by an older judge; score again",
+    )
+
+
 def test_a_run_without_a_judge_field_counts_as_judge_v1(tmp_path):
     _run_file(tmp_path, "2026-12-21T010000Z", True, [{"agree": True}] * 4 + [{"agree": False}])
     assert refscore.agreement(tmp_path, "ch1") == 0.8

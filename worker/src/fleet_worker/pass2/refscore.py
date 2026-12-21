@@ -111,6 +111,8 @@ def gate(data: Path, chapter: str) -> tuple[bool, str]:
         return False, "reference changed since the latest run"
     if not last.get("passed"):
         return False, "latest run not passed"
+    if last.get("judge", "judge-v1") != judge.VERSION:
+        return False, "latest run scored by an older judge; score again"
     if any(s.get("agree") is None for s in last.get("spot", [])):
         return False, "spot checks unanswered"
     a = agreement(data, chapter)
