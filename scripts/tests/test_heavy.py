@@ -326,7 +326,9 @@ def test_step_costs_patterns_compile():
 def test_machines_map_has_the_laptops_measured_mod_check_full():
     doc = json.loads((ROOT / "observability" / "step-costs.json").read_text(encoding="utf-8"))
     laptop = doc["machines"]["laptop"]
-    assert laptop == {"mod-check-full": 5000}  # ADR 0130: the number measured on the laptop
+    # ADR 0130: the laptop's own number. 2026-12-20 two-job run: two checks took free memory from ~19.7 GB to a
+    # 13.0 GB low, ~3.3 GB per check with its agent; x1.2 rounded up to 100 = 4000 (was 5000, the uncapped build)
+    assert laptop == {"mod-check-full": 4000}
     assert doc["steps"]["mod-check-full"]["cost_mb"] == 5000  # the top level stays as it was
 
 
