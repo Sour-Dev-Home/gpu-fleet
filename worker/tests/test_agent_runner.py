@@ -295,6 +295,20 @@ def test_the_time_limit_kills_claude_and_hands_back_a_failure(env, monkeypatch):
     assert time.monotonic() - started < 30
 
 
+def test_every_command_a_job_launches_runs_with_its_job_bound_for_admission(env, monkeypatch):
+    # ADR 0137: the runner binds the job id, so agent.proc can record the launched processes under it
+    runner, _repo, base = make_runner(env, monkeypatch)
+    real, seen = agent_runner.run_command, []
+
+    def recording(cmd, stdin_text, cwd, env_, seconds):
+        seen.append(agent_runner.jobmem.current_job())
+        return real(cmd, stdin_text, cwd, env_, seconds)
+
+    monkeypatch.setattr(agent_runner, "run_command", recording)
+    run(runner, brief_bytes(base), job_id="agent-0123")
+    assert seen and set(seen) == {"agent-0123"}
+
+
 def test_a_time_limit_after_a_usage_wait_hands_back_the_wait(env, monkeypatch):
     # 300 s limit: claude runs 200 s, waits 1800 s at the limit, the resume gets 100 s and runs 200: out of time
     clock = RunClock(monkeypatch, claude_seconds=200)
