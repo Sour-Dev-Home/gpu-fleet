@@ -203,6 +203,25 @@ def test_the_cli_prints_a_line_per_scene_and_a_summary(tmp_path, monkeypatch, ca
     assert "bridge" not in out
 
 
+def test_the_cli_fit_check_uses_the_measured_speech_rate(tmp_path, monkeypatch, capsys):
+    data, drafts = _setup(tmp_path, _GOOD)
+    path = drafts / "ch1-s001" / "pass2.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["entries"][0]["room"] = 10.0  # 25 characters: fits at the fallback rate, not at 1 char/s
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    (data / "review").mkdir()
+    (data / "review" / "speech-rate.json").write_text(
+        json.dumps({"chars_per_s": 1.0}), encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        refscore.judge,
+        "judge",
+        lambda *a, **k: _answer(["covered", "covered"], ["supported", "supported"]),
+    )
+    assert cli.main(_cli_args(tmp_path)) == 0
+    assert "ch1-s001 scored coverage=1.0 false=0 fit=1 " in capsys.readouterr().out
+
+
 def test_the_cli_maps_a_usage_limit_to_exit_3(tmp_path, monkeypatch, capsys):
     _setup(tmp_path, _GOOD)
 

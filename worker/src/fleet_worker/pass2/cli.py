@@ -401,7 +401,7 @@ def _reference(a) -> int:
     from datetime import UTC, datetime
 
     from . import claude_writer, reference, refscore
-    from .config import load_config, speech_cps
+    from .config import load_config, read_rate, speech_cps
 
     now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
@@ -413,7 +413,12 @@ def _reference(a) -> int:
         if a.reference == "score":
             cfg = load_config(a.data)
             r = refscore.score_run(
-                a.data, a.chapter, a.draft, now, speech_cps(None, cfg), cfg["gap_margin"]
+                a.data,
+                a.chapter,
+                a.draft,
+                now,
+                speech_cps(read_rate(a.data), cfg),
+                cfg["gap_margin"],
             )
             for sid, s in r["scenes"].items():
                 print(
