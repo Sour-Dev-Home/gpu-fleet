@@ -2283,3 +2283,35 @@ and report progress every 5 min (ADR 0129, #264); admission by predicted memory 
   an outage read as "no PR", and the work-in-progress commit could land on a branch whose PR has auto-merge on. An
   empty answer is now confirmed by a query that tells the two apart; when gh cannot say, the question still goes out
   and nothing is pushed. Lesson: a lookup that returns "nothing" on error makes every guard built on it fail open.
+
+## 2026-12-21: a bar before a whole-chapter run, and the first score (ADRs 0134-0136)
+
+Built: a versioned reference set of maintainer-approved scenes, a Sonnet judge that scores drafts against it, the
+maintainer's spot checks of the judge, and a gate that refuses a whole-chapter pass 2 run until a scored run passes
+(ADR 0134, #276); a guard for pass 1 list loops (ADR 0135, #277); the scene editor for in-engine scenes (ADR 0136,
+#278). Built task by task with a review after each and a final whole-branch review on the most capable model.
+
+- **Numbers, first score (reference v1: three chapter 1 movies, one Sonnet judge call per scene):** coverage 0.93,
+  0.94 and 0.95 against the bar of 0.90; no false claims; no gap or fragment problems; timely 5 of 5 on all three;
+  concise 4, 3 and 4 against the bar of 4. Not passed: one scene fails on concision alone. The three drafts took
+  53 s, 28 s and 23 s of Sonnet time on the subscription.
+- **Numbers, review:** the final whole-branch review found 4 important and 6 minor problems that four per-task reviews
+  had passed, each sitting between tasks (the gate trusted run files that trusted the reference). One fix wave, 26 new
+  or changed tests that failed first, 11 of 12 mutants caught (the survivor is an equivalent guard).
+- **Failure: a gate that could never open.** The documented workflow approves a scene (making it hand-made), then
+  drafts it into a trial folder. An older rule (ADR 0100) skips hand-made scenes in every run, so no draft was ever
+  written and the gate stayed shut. It failed safe, which is why no test noticed. Found by the final re-review tracing
+  the runbook end to end. A named-scene trial run may now draft a hand-made scene into its trial folder.
+- **Failure: a design step the app could not do.** ADR 0134 asked the maintainer to approve three in-engine scenes with
+  the scene editor's Use, but the editor was movie-only (ADR 0100). The tests made hand-made files directly, so they
+  never went through the editor. Guard: a test that every scene kind the reference set holds can be approved through
+  Use. Lesson, twice in one night: walk the documented steps once as the user, against the real app, before calling a
+  feature done; fixtures skip exactly the boundaries where two decisions meet.
+- **Failure: pass 1 list loops, caught by eye.** The local vision model (greedy decoding) sometimes repeated one item
+  until the schema cap of 20; 8 chapter 1 shots had one entry 12 to 20 times, shown in the scene editor and fed to
+  pass 2. The schema cap turned an endless loop into a "valid" answer. Pass 1 now retries a looping shot once with a
+  repeat penalty, and old results drop repeats when read. Not for on-screen text, where a sign can really repeat.
+  Lesson: a schema guarantees shape, not sense.
+- **Failure of mine: proposing work that was already done.** Asked what would move the descriptions forward, I offered
+  an answer key and an alignment step from stale memory notes; both existed. Caught before acting. Memory now says to
+  check the repository and issues before proposing pipeline work.
