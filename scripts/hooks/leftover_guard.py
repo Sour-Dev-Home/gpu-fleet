@@ -1,7 +1,9 @@
-"""SubagentStop and Stop hook (ADRs 0132, 0133). At the main session's Stop it checks every agent-* worktree for
-processes no longer owned by Claude Code (decide_main); the SubagentStop part below detects correctly, but Claude
-Code does not act on its block when a subagent hands back (0133). SubagentStop: a subagent isolated in its own git worktree (.claude/worktrees/agent-<agent_id>) may
-not stop while a process started from that worktree is still running (a demo server, a watcher, a test run left in
+"""SubagentStop and Stop hook (ADRs 0132, 0133).
+
+Stop (0133): at the main session's stop, processes inside agent-* worktrees that no running subagent owns (decide_main).
+Claude Code does not act on the SubagentStop block below when a subagent hands back, which is why this exists.
+
+SubagentStop (0132): a subagent isolated in its own git worktree (.claude/worktrees/agent-<agent_id>) may not stop while a process started from that worktree is still running (a demo server, a watcher, a test run left in
 the background).
 
 On 2026-12-20 a `fleet-review demo` server a builder started for a screenshot was found still running 34 hours later,
@@ -18,6 +20,7 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 MARK = "\\.claude\\worktrees\\"
 
@@ -103,42 +106,27 @@ def decide(payload: dict, procs: list[dict], me: int) -> dict:
     }
 
 
-HARNESS_NAMES = {"claude.exe", "claude", "node.exe", "node"}
+LOCK_PID = re.compile(r"\(pid (\d+)\)")
 
 
-def worktrees_root(cwd: str) -> str:
-    """The `.claude\\worktrees` folder of the repo that cwd is in (or inside one of whose worktrees)."""
-    n = cwd.replace("/", "\\").rstrip("\\")
-    i = n.lower().find(MARK)
-    return (n[:i] if i >= 0 else n) + MARK.rstrip("\\")
+def _running(tree: dict, procs: list[dict]) -> bool:
+    """A subagent is still running while its worktree is locked by a live Claude Code (any session's): Claude Code
+    writes `claude agent agent-<id> (pid <its pid>)` into the lock and drops the lock when the subagent ends. The
+    parent chain cannot tell instead: Git Bash starts native programs from a short-lived process, so a running
+    builder's pytest has a dead parent, just like a leaked `nohup` (ADR 0133)."""
+    pid = tree.get("lock_pid")
+    return pid is not None and any(
+        p["pid"] == pid and (p.get("name") or "").lower().startswith("claude") for p in procs
+    )
 
 
-def _harness(procs: list[dict], me: int) -> int | None:
-    """The nearest ancestor of this hook that is Claude Code itself (its subagents' tools run under it)."""
-    by_pid = {p["pid"]: p for p in procs}
-    pid = by_pid.get(me, {}).get("ppid")
-    seen = set()
-    while pid and pid not in seen:
-        seen.add(pid)
-        p = by_pid.get(pid)
-        if p is None:
-            return None
-        if (p.get("name") or "").lower() in HARNESS_NAMES:
-            return pid
-        pid = p.get("ppid")
-    return None
-
-
-def decide_main(payload: dict, procs: list[dict], me: int, agent_worktrees: list[str]) -> dict:
-    """ADR 0133: at the main session's Stop, any process in a subagent's worktree that no longer descends from
-    Claude Code is a leftover: a running subagent's tools are the harness's children, a leaked `nohup … &` or a
-    server whose shell exited is not. Without the harness among this hook's ancestors, nothing is judged."""
-    harness = _harness(procs, me)
-    if harness is None:
-        return {}
+def decide_main(payload: dict, procs: list[dict], me: int, trees: list[dict]) -> dict:
+    """ADR 0133: at the main session's Stop, a process inside a subagent worktree that no running subagent owns
+    (the worktree is unlocked, or locked by a pid that is no longer Claude Code) is a leftover."""
     found = []
-    for wt in agent_worktrees:
-        found += [p for p in leftovers(procs, wt, me) if harness not in _ancestors(procs, p["pid"])]
+    for t in trees:
+        if not _running(t, procs):
+            found += leftovers(procs, t["path"], me)
     if not found:
         return {}
     if payload.get("stop_hook_active"):
@@ -149,20 +137,54 @@ def decide_main(payload: dict, procs: list[dict], me: int, agent_worktrees: list
     return {
         "decision": "block",
         "reason": (
-            f"Processes left running in subagent worktrees, no longer owned by any running tool: {_describe(found)}. "
-            f"Stop the ones your subagents started (PowerShell: Stop-Process -Id {ids}) and tell the user; if one "
-            "must keep running, say why."
+            f"Processes are running in subagent worktrees that no running subagent owns: {_describe(found)}. If "
+            f"your subagents started them, stop them (PowerShell: Stop-Process -Id {ids}) and tell the user; "
+            "otherwise, or if one must keep running, tell the user instead."
         ),
     }
 
 
-def agent_worktrees(cwd: str) -> list[str]:
-    root = worktrees_root(cwd)
+def _worktrees_dir(cwd: str) -> Path | None:
+    """The repo's `.claude/worktrees`, from the repo, any folder below it, or inside one of its worktrees."""
+    p = Path(cwd)
+    parts = [s.lower() for s in p.parts]
+    for i in range(len(parts) - 1):
+        if parts[i] == ".claude" and parts[i + 1] == "worktrees":
+            return Path(*p.parts[: i + 2])
+    for d in (p, *p.parents):
+        if (d / ".claude" / "worktrees").is_dir():
+            return d / ".claude" / "worktrees"
+    return None
+
+
+def _lock_pid(wt: Path) -> int | None:
+    """The pid in the worktree's git lock (`<wt>/.git` names the gitdir that holds `locked`), or None."""
     try:
-        names = os.listdir(root)
+        line = (wt / ".git").read_text(encoding="utf-8").strip()
+        if not line.startswith("gitdir:"):
+            return None
+        lock = Path(line.split(":", 1)[1].strip()) / "locked"
+        m = LOCK_PID.search(lock.read_text(encoding="utf-8")) if lock.is_file() else None
+    except OSError:
+        return None
+    return int(m.group(1)) if m else None
+
+
+def agent_worktrees(cwd: str) -> list[dict]:
+    """The repo's subagent worktree folders (agent-*), each with the pid that locks it, if any. A folder that is no
+    longer a git worktree (a removal that left files behind) is listed too, unlocked."""
+    root = _worktrees_dir(cwd)
+    if root is None:
+        return []
+    try:
+        names = sorted(os.listdir(root))
     except OSError:
         return []
-    return [os.path.join(root, n) for n in names if n.lower().startswith("agent-")]
+    return [
+        {"path": str(root / n), "lock_pid": _lock_pid(root / n)}
+        for n in names
+        if n.lower().startswith("agent-") and (root / n).is_dir()
+    ]
 
 
 def cim_rows(text: str) -> list[dict]:
