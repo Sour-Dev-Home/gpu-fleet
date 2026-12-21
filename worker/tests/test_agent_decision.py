@@ -10,6 +10,7 @@ from fleet_worker.agent import runner as agent_runner
 from fleet_worker.agent import worktree
 from fleet_worker.agent.profile import load_profiles
 from fleet_worker.agent.runner import make_agent
+from fleet_worker.loop import JobFailed
 from test_agent_followup import follow_up
 from test_agent_runner import PR, calls, run
 from test_agent_runner import make_runner as _make_runner
@@ -370,3 +371,26 @@ def test_cleanup_keeps_a_decision_worktree_for_seven_days_like_a_failed_attempt(
         "agent-q"
     ]  # a week on: removed, the branch stays
     assert not (env / "wt" / "agent-q").exists()
+
+
+def seeded(env, monkeypatch, mode):
+    """A profile with one seed file the fake agent force-adds to its commit (ADR 0140); a bare origin to push to."""
+    monkeypatch.setenv("FAKE_CLAUDE_FORCE_ADD", "secret.txt")
+    runner, repo, _ = make_runner(env, monkeypatch, mode=mode, seed_files=["secret.txt"])
+    remote = with_remote(env, repo)
+    (repo / ".gitignore").write_text("secret.txt\n", encoding="utf-8")
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "ignore", cwd=repo)
+    (repo / "secret.txt").write_text("private", encoding="utf-8")
+    return runner, git("rev-parse", "HEAD", cwd=repo), remote
+
+
+@pytest.mark.parametrize("mode", ["ok", "decision"])
+def test_a_job_that_commits_a_seed_file_fails_and_pushes_nothing(env, monkeypatch, mode):
+    runner, base, remote = seeded(env, monkeypatch, mode)
+    with pytest.raises(JobFailed) as e:
+        run(runner, brief_bytes(base))
+    assert (e.value.reason, e.value.retryable) == ("bad_input", False)
+    assert "seed file committed: secret.txt" in str(e.value)
+    assert "private" not in str(e.value)
+    assert git("branch", "--list", cwd=remote) == ""

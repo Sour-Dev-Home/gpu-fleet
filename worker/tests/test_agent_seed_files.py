@@ -1,5 +1,8 @@
 """ADR 0140: a job worktree gets the profile's git-ignored seed files, byte for byte, before Claude starts."""
 
+import os
+import subprocess
+
 import pytest
 from agent_fixtures import git, make_repo, write_profiles
 from fleet_worker.agent import worktree
@@ -34,6 +37,12 @@ def test_seed_files_default_to_none_and_load_as_a_tuple(tmp_path):
         ["../x"],
         ["a/../../x"],
         ["a\\..\\x"],
+        ["a:b.txt"],
+        ["a/b:stream"],
+        ["a./b.txt"],
+        ["a/b.txt."],
+        ["a /b.txt"],
+        ["a/b.txt "],
         [f"f{i}.txt" for i in range(21)],
     ],
 )
@@ -93,3 +102,90 @@ def test_a_tracked_file_is_not_git_ignored_either(tmp_path):
     with pytest.raises(JobFailed) as e:
         worktree.add(repo, tmp_path / "wt", "j1", base, None, ("README.md",))
     assert "seed file not git-ignored: README.md" in str(e.value)
+
+
+def test_a_tracked_file_that_also_matches_gitignore_is_not_ignored(tmp_path):
+    # tracked AND matched by .gitignore: only check-ignore without --no-index says "not ignored" for it
+    repo, _ = _repo(tmp_path)
+    (repo / "secret.txt").write_text("private", encoding="utf-8")
+    git("add", "-f", "secret.txt", cwd=repo)
+    git("commit", "-q", "-m", "tracked by force", cwd=repo)
+    base = git("rev-parse", "HEAD", cwd=repo)
+    with pytest.raises(JobFailed) as e:
+        worktree.add(repo, tmp_path / "wt", "j1", base, None, ("secret.txt",))
+    assert (e.value.reason, e.value.retryable) == ("bad_input", False)
+    assert "seed file not git-ignored: secret.txt" in str(e.value)
+
+
+def test_a_directory_seed_counts_as_missing(tmp_path):
+    repo, base = _repo(tmp_path)
+    (repo / "extracted").mkdir()
+    with pytest.raises(JobFailed) as e:
+        worktree.add(repo, tmp_path / "wt", "j1", base, None, ("extracted",))
+    assert (e.value.reason, e.value.retryable) == ("bad_input", False)
+    assert "seed file missing: extracted" in str(e.value)
+
+
+def test_a_copy_error_is_model_error_and_retryable(tmp_path, monkeypatch):
+    repo, base = _repo(tmp_path)
+    (repo / "secret.txt").write_text("private", encoding="utf-8")
+
+    def boom(*a, **k):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(worktree.shutil, "copyfile", boom)
+    with pytest.raises(JobFailed) as e:
+        worktree.add(repo, tmp_path / "wt", "j1", base, None, ("secret.txt",))
+    assert (e.value.reason, e.value.retryable) == ("model_error", True)
+    assert "PermissionError" in str(e.value) and "locked" not in str(e.value)
+
+
+def test_the_ignore_check_runs_before_any_copy(tmp_path, monkeypatch):
+    repo, base = _repo(tmp_path, ignore="other.txt\n")
+    (repo / "secret.txt").write_text("private", encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(worktree.shutil, "copyfile", lambda *a, **k: calls.append(a))
+    with pytest.raises(JobFailed):
+        worktree.add(repo, tmp_path / "wt", "j1", base, None, ("secret.txt",))
+    assert calls == []
+
+
+def test_a_failed_cleanup_does_not_replace_the_real_error(tmp_path, monkeypatch):
+    repo, base = _repo(tmp_path)
+
+    def stuck(*a, **k):
+        raise JobFailed("model_error", "git timed out", retryable=True)
+
+    monkeypatch.setattr(worktree, "discard", stuck)
+    with pytest.raises(JobFailed) as e:
+        worktree.add(repo, tmp_path / "wt", "j1", base, None, ("secret.txt",))
+    assert (e.value.reason, e.value.retryable) == ("bad_input", False)
+
+
+def test_when_the_worktree_cannot_be_removed_the_copied_seeds_are_deleted(tmp_path, monkeypatch):
+    repo, base = _repo(tmp_path)
+    (repo / "secret.txt").write_text("private", encoding="utf-8")
+    monkeypatch.setattr(worktree, "remove", lambda repo, path: False)  # say, a Windows lock
+    with pytest.raises(JobFailed) as e:
+        worktree.add(repo, tmp_path / "wt", "j1", base, None, ("secret.txt", "missing.txt"))
+    assert "seed file missing: missing.txt" in str(e.value)
+    assert not (tmp_path / "wt" / "j1" / "secret.txt").exists()
+
+
+def test_a_seed_that_resolves_outside_the_repo_is_refused(tmp_path):
+    repo, base = _repo(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("elsewhere", encoding="utf-8")
+    link = repo / "extracted"  # ignored by the test repo's .gitignore
+    if os.name == "nt":  # a junction needs no privilege, unlike a symlink
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(outside)], capture_output=True, check=True
+        )
+    else:
+        link.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(JobFailed) as e:
+        worktree.add(repo, tmp_path / "wt", "j1", base, None, ("extracted/secret.txt",))
+    assert (e.value.reason, e.value.retryable) == ("bad_input", False)
+    assert "seed file outside the repo: extracted/secret.txt" in str(e.value)
+    assert not (tmp_path / "wt" / "j1" / "extracted").exists()

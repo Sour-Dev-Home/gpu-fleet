@@ -73,6 +73,8 @@ Path(f"agent-{n}.txt").write_text("work\n", encoding="utf-8")
 if mode in ("decision", "bad-decision"):
     # the agent commits one file and leaves another uncommitted, then stops to ask
     subprocess.run(["git", "add", f"agent-{n}.txt"], check=True)
+    if os.environ.get("FAKE_CLAUDE_FORCE_ADD"):
+        subprocess.run(["git", "add", "-f", os.environ["FAKE_CLAUDE_FORCE_ADD"]], check=True)
     subprocess.run(["git", "commit", "-q", "-m", "wip: fake agent work"], check=True)
     Path("notes.md").write_text("found something\n", encoding="utf-8")
     hook = os.environ.get(
@@ -102,6 +104,8 @@ if mode in ("decision", "bad-decision"):
 if mode in ("ok", "denied-call", "check-failed") or (mode == "stamp-on-resume" and resumed):
     Path(".stamp").write_text("stamped\n", encoding="utf-8")
 subprocess.run(["git", "add", "-A"], check=True)
+if os.environ.get("FAKE_CLAUDE_FORCE_ADD"):  # an agent that commits a git-ignored file (ADR 0140)
+    subprocess.run(["git", "add", "-f", os.environ["FAKE_CLAUDE_FORCE_ADD"]], check=True)
 subprocess.run(["git", "commit", "-q", "-m", "feat: fake agent work"], check=True)
 denied = mode == "denied-call"
 print(json.dumps({

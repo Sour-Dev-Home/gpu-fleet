@@ -757,6 +757,13 @@ def make_agent(
             return _handback(job, brief, profile, seen["doc"], path, session, pr, seen["stamp"], name, waited[0],
                              outcome, reason, decision, pushed, timing())  # fmt: skip
 
+        def no_seed_committed() -> None:
+            """ADR 0140: a seed (a private, git-ignored input) in a commit of the job fails it before any push by the
+            worker. Only the path is named."""
+            found = worktree.committed_seed(path, base, profile.seed_files)
+            if found is not None:
+                raise JobFailed("bad_input", f"seed file committed: {found}", retryable=False)
+
         def work() -> bytes:
             # Spec failure table: from here a failure completes the job with a failure hand-back, so it is not rerun
             # on a new branch (each able to open a PR) and a follow-up can resume the session. Two exceptions fail it
@@ -771,6 +778,7 @@ def make_agent(
                 raise  # the attempt stays recorded with its worktree; cleanup takes it after 7 days without a PR
             except JobFailed as e:
                 return finish("failed", e.reason)
+            no_seed_committed()
             decision = None
             may_push = True
             if decisions and _has_decision(seen["doc"]):
@@ -802,8 +810,9 @@ def make_agent(
             if decision is not None:
                 pushed = False
                 if may_push:
-                    pushed = worktree.save_and_push(path, branch)
+                    pushed = worktree.save_and_push(path, branch, base, profile.seed_files)
                     if not pushed:
+                        no_seed_committed()  # the worker's own commit may be what carried one
                         log.warning(
                             "agent work could not be pushed for a decision",
                             extra={"job_id": job.job_id},
@@ -831,6 +840,7 @@ def make_agent(
                 raise
             except JobFailed as e:
                 return finish("failed", e.reason)
+            no_seed_committed()  # the resumed agent may have committed one
             if not seen["stamp"]["stamped"]:
                 return finish(
                     "failed", "bad_output"

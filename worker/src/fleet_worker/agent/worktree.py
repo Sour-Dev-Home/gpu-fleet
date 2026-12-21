@@ -122,11 +122,27 @@ def _add(
     try:
         _seed(repo, path, seed_files)
     except BaseException:
-        discard(
-            repo, path, branch
-        )  # claude never ran: no work to keep, and the rerun finds no stale branch
+        # claude never ran: no work to keep, and the rerun finds no stale branch. The job's own error is the one
+        # raised, whatever the cleanup does.
+        _discard_after_bad_seed(repo, path, branch, seed_files)
         raise
     return path, branch
+
+
+def _discard_after_bad_seed(
+    repo: Path, path: Path, branch: str, seed_files: tuple[str, ...]
+) -> None:
+    try:
+        discard(repo, path, branch)
+    except Exception as e:  # noqa: BLE001 - a git timeout must not replace the job's error
+        log.warning("agent worktree discard failed (%s)", type(e).__name__)
+    # a worktree that stayed (a lock, a timeout) is outside the registry, so cleanup() never takes it: at least
+    # the private copies must not stay in it
+    for rel in seed_files:
+        try:
+            (path / rel).unlink(missing_ok=True)
+        except OSError as e:
+            log.warning("agent seed copy not deleted (%s)", type(e).__name__)
 
 
 def _seed(repo: Path, path: Path, seed_files: tuple[str, ...]) -> None:
@@ -136,6 +152,12 @@ def _seed(repo: Path, path: Path, seed_files: tuple[str, ...]) -> None:
         source, target = repo / rel, path / rel
         if not source.is_file():
             raise JobFailed("bad_input", f"seed file missing: {rel}", retryable=False)
+        if not source.resolve().is_relative_to(
+            repo.resolve()
+        ):  # a symlink or junction out of the checkout
+            raise JobFailed("bad_input", f"seed file outside the repo: {rel}", retryable=False)
+        if not target.resolve().is_relative_to(path.resolve()):  # likewise in the worktree
+            raise JobFailed("bad_input", f"seed file outside the worktree: {rel}", retryable=False)
         if _git("-C", str(path), "check-ignore", "-q", "--", rel).returncode != 0:
             raise JobFailed("bad_input", f"seed file not git-ignored: {rel}", retryable=False)
         try:
@@ -152,7 +174,24 @@ def head(path: Path) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def save_and_push(path: Path, branch: str | None) -> bool:
+def committed_seed(path: Path, base: str, seed_files: tuple[str, ...]) -> str | None:
+    """ADR 0140: the first seed path that a commit of the job (base..HEAD) carries, or None. Paths only; a git
+    failure counts as "cannot tell" and raises (JobFailed on a timeout, else model_error), so nothing is pushed."""
+    if not seed_files:
+        return None
+    r = _git("-C", str(path), "diff", "--name-only", "-z", f"{base}..HEAD")
+    if r.returncode != 0:
+        raise JobFailed("model_error", f"git diff exit {r.returncode}", retryable=True)
+    changed = {c.replace("\\", "/").casefold() for c in r.stdout.split("\0") if c}
+    for rel in seed_files:
+        if rel.replace("\\", "/").casefold() in changed:
+            return rel
+    return None
+
+
+def save_and_push(
+    path: Path, branch: str | None, base: str | None = None, seed_files: tuple[str, ...] = ()
+) -> bool:
     """ADR 0129, a job that stops for a decision: commit what the agent left uncommitted and push the job branch, so
     the work is safe while the question waits. The profile's hooks run on that commit (private-info, secret and key
     scans): `git add -A` can sweep up scratch files and logs. A hook that fixes files fails the commit once, so it is
@@ -173,6 +212,8 @@ def save_and_push(path: Path, branch: str | None) -> bool:
                     return False
                 if _git(*c, "commit", "--quiet", "-m", subject).returncode != 0:
                     return False
+        if base and committed_seed(path, base, seed_files):  # the worker's own commit may carry one
+            return False
         target = f"HEAD:refs/heads/{branch}" if branch else "HEAD"
         return _git(*c, "push", "--quiet", "origin", target).returncode == 0
     except JobFailed:  # a git timeout

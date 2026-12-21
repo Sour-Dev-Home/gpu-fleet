@@ -120,6 +120,12 @@ def _seed_files(value, what: str) -> tuple[str, ...]:
             raise BadProfiles(f"{what}: paths are relative to the repo (no drive or leading slash)")
         if ".." in re.split(r"[/\\]", s):
             raise BadProfiles(f"{what}: no '..' in a path")
+        if (
+            ":" in s
+        ):  # a drive, or an NTFS stream: Windows and git can disagree on which file it means
+            raise BadProfiles(f"{what}: no ':' in a path")
+        if any(c.endswith((".", " ")) for c in re.split(r"[/\\]", s)):
+            raise BadProfiles(f"{what}: no path component ends in a dot or a space")
     return tuple(value)
 
 
