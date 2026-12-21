@@ -1,6 +1,7 @@
 """scripts/agent-worker (ADR 0117): the PreToolUse guards a headless agent gets on a worker, checked case by case
 from their data files, and the setup script that registers them in a project's Claude config folder."""
 
+import importlib.util
 import json
 import shutil
 import subprocess
@@ -27,18 +28,18 @@ def decide(hook: str, tool: str, command: str) -> str:
 
 
 def cases(name: str):
-    return [pytest.param(want, cmd, id=f"{want}:{cmd[:40]}") for want, cmd in
-            json.loads((HOOKS / name).read_text(encoding="utf-8"))]  # fmt: skip
+    # a case is [want, command] (run as Bash and as PowerShell) or [want, command, tool] (that tool only)
+    rows = json.loads((HOOKS / name).read_text(encoding="utf-8"))
+    return [pytest.param(want, cmd, tool, id=f"{tool}:{want}:{cmd[:40]!r}")
+            for want, cmd, *only in rows for tool in (only or ["Bash", "PowerShell"])]  # fmt: skip
 
 
-@pytest.mark.parametrize("want, command", cases("no_game_launch.cases.json"))
-@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+@pytest.mark.parametrize("want, command, tool", cases("no_game_launch.cases.json"))
 def test_the_game_launch_guard(want, command, tool):
     assert decide("no_game_launch.py", tool, command) == want
 
 
-@pytest.mark.parametrize("want, command", cases("no_git_stash.cases.json"))
-@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+@pytest.mark.parametrize("want, command, tool", cases("no_git_stash.cases.json"))
 def test_the_stash_guard(want, command, tool):
     assert decide("no_git_stash.py", tool, command) == want
 
@@ -69,7 +70,7 @@ def run_hook(hook: str, payload: dict) -> str:
     return r.stdout
 
 
-@pytest.mark.parametrize("hook", ["no_git_stash.py"])
+@pytest.mark.parametrize("hook", ["no_game_launch.py", "no_git_stash.py"])
 @pytest.mark.parametrize(
     "tool_input",
     [
@@ -113,6 +114,35 @@ def test_the_stash_guard_finishes_quickly_on_a_hostile_command(command):
     start = time.monotonic()
     run_hook("no_git_stash.py", {"tool_input": {"command": command}})
     assert time.monotonic() - start < 5
+
+
+def load_hook(name: str):
+    spec = importlib.util.spec_from_file_location(name[:-3], HOOKS / name)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "$a= " * 20000 + "x",
+        "git" + ' -c "x"' * 20000,
+        "git" + " --git-dir" * 20000,
+        "\n" * 100000,
+        '"' * 100000,
+        "(" * 100000,
+        "`" * 100000,
+        "$(" * 100000,
+    ],
+    ids=["assign", "dash-c", "git-dir", "newlines", "dquote", "paren", "backtick", "subst"],
+)
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell", ""])
+def test_the_stash_scanner_takes_under_a_second_on_a_hostile_command(command, tool):
+    scan = load_hook("no_git_stash.py").writes_stash
+    start = time.perf_counter()
+    scan(command, tool)
+    assert time.perf_counter() - start < 1
 
 
 def setup(config_dir: Path, deny: tuple[str, ...], python: str) -> dict:
@@ -190,10 +220,15 @@ def test_setup_removes_only_its_own_two_files_in_a_folder_named_fleet_hooks(tmp_
         "py C:/cfg/fleet-hooks/mine.py",
         "py C:/cfg/fleet-hooks-old/no_git_stash.py",
         "py C:/cfg/fleet-hooks/no_git_stash.py.bak",
+        "py C:/cfg/fleet-hooks/no_git_stash.py-old",
+        "py C:/my fleet-hooks/no_git_stash.py",
+        "py C:/x+fleet-hooks/no_git_stash.py",
     ]
     old = [
         r'"C:\Py\python.exe" "C:\cfg\fleet-hooks\no_game_launch.py"',
         "py /x/fleet-hooks/no_git_stash.py",
+        "py C:/cfg/fleet-hooks//no_git_stash.py",
+        r'"py" "C:\cfg\fleet-hooks\\no_game_launch.py"',
     ]
     hooks = [{"type": "command", "command": c} for c in [*old, *mine]]
     (cfg / "settings.json").write_text(

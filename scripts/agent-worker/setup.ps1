@@ -47,7 +47,7 @@ if ($null -eq $settings) { $settings = [ordered]@{} }
 if ($null -eq $settings['hooks']) { $settings['hooks'] = [ordered]@{} }
 # Take out this script's own two files only, in a folder named exactly fleet-hooks (either slash, any Python or
 # config path): a guard added by hand to the same entry stays (heavy_guard, ADR 0130), and so does my-fleet-hooks/x.py
-$ownCommand = '(?<![\w.-])fleet-hooks[\\/](?:' + (($names | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')(?![\w.])'
+$ownCommand = '(?<=[\\/])fleet-hooks[\\/]+(?:' + (($names | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')(?![\w.-])'
 $kept = @(foreach ($entry in @($settings['hooks']['PreToolUse'])) {
     if (-not $entry) { continue }
     $all = @($entry['hooks'] | Where-Object { $_ })  # an entry without hooks, or with hooks: null, stays as it was
