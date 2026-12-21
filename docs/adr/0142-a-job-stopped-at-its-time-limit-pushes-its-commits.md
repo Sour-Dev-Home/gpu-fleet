@@ -1,6 +1,6 @@
 # 0142. A job stopped at its time limit pushes its commits
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-21)
 **Date:** 2026-12-21
 **Amends:** [0129](0129-an-agent-job-can-stop-for-a-decision-and-reports-progress.md)
 
