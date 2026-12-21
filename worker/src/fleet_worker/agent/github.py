@@ -2,8 +2,11 @@
 "no PR" rather than the job failing after the work is done."""
 
 import json
+import logging
 import subprocess
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 
 def _gh_json(args: list[str], cwd: Path) -> object | None:
@@ -74,6 +77,39 @@ def gh_pr(worktree: Path, branch: str | None) -> dict | None:
         "url": d["url"],
         "auto_merge": d.get("autoMergeRequest") is not None,
     }
+
+
+def gh_stop_pr(worktree: Path, branch: str | None, message: str) -> dict | None:
+    """ADR 0140: stop the job branch's open PR: auto-merge off, then closed with `message`. Best effort: each step is
+    tried whatever the one before did, a failure is logged by type name and never raised. The PR as
+    {"number", "url", "auto_merge": False}, or None when none was found open."""
+    if not branch:
+        return None
+    try:
+        d = _gh(["pr", "view", branch, "--json", "number,url,state"], worktree)
+        if d is None or d.get("state") != "OPEN" or not isinstance(d.get("number"), int):
+            return None
+        n = str(d["number"])
+        url = d["url"] if isinstance(d.get("url"), str) else ""
+        for step in (
+            ["pr", "merge", n, "--disable-auto"],
+            ["pr", "close", n, "--comment", message],
+        ):
+            try:
+                r = subprocess.run(["gh", *step], cwd=worktree, capture_output=True, text=True, encoding="utf-8",
+                                   errors="replace", check=False, timeout=60)  # fmt: skip
+                if r.returncode != 0:
+                    log.warning(
+                        "agent PR stop: gh %s %s failed (exit %s)", step[0], step[1], r.returncode
+                    )
+            except (OSError, subprocess.TimeoutExpired) as e:
+                log.warning(
+                    "agent PR stop: gh %s %s failed (%s)", step[0], step[1], type(e).__name__
+                )
+        return {"number": d["number"], "url": url, "auto_merge": False}
+    except Exception as e:  # noqa: BLE001 - never hides the job's own bad_input
+        log.warning("agent PR stop failed (%s)", type(e).__name__)
+        return None
 
 
 def gh_pr_state(worktree: Path, number: int) -> str | None:

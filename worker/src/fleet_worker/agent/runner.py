@@ -28,7 +28,7 @@ from ..protocol import Job
 from . import after, builds, progress, worktree
 from .admission import Admission
 from .brief import AFTER_BASE, BadBrief, Brief, parse_brief
-from .github import gh_agent_prs, gh_pr
+from .github import gh_agent_prs, gh_pr, gh_stop_pr
 from .proc import run_command
 from .profile import Profile, ProfileSource
 from .tailnet import SAFE_NAME
@@ -488,6 +488,8 @@ def make_agent(
     *,
     # (worktree, the attempt's branch)
     pr_lookup: Callable[[Path, str | None], dict | None] = gh_pr,
+    # (worktree, the attempt's branch, the comment): ADR 0140, stops the open PR of a job that committed a seed
+    pr_stop: Callable[[Path, str | None, str], dict | None] = gh_stop_pr,
     worker_name: str | None = None,
     clock: Callable[[], float] = time.monotonic,
     progress_interval: float = progress.INTERVAL_SECONDS,
@@ -736,8 +738,9 @@ def make_agent(
         )  # an agent-v1 job has no decision to give (ADR 0129)
 
         def finish(outcome: str, reason: str | None, *, delivery: bool = False, decision: dict | None = None,
-                   pushed: bool = False) -> bytes:  # fmt: skip
-            pr = None if decision else pr_lookup(path, branch)  # a decision opens no PR
+                   pushed: bool = False, pr: dict | None = None) -> bytes:  # fmt: skip
+            # a decision opens no PR; a PR the worker just closed (a seed, ADR 0140) is the one to record
+            pr = pr or (None if decision else pr_lookup(path, branch))
             if (
                 delivery
             ):  # "done" is a PR and a passed check; the one gh lookup decides which failure it is
@@ -757,12 +760,34 @@ def make_agent(
             return _handback(job, brief, profile, seen["doc"], path, session, pr, seen["stamp"], name, waited[0],
                              outcome, reason, decision, pushed, timing())  # fmt: skip
 
-        def no_seed_committed() -> None:
-            """ADR 0140: a seed (a private, git-ignored input) in a commit of the job fails it before any push by the
-            worker. Only the path is named."""
-            found = worktree.committed_seed(path, base, profile.seed_files)
-            if found is not None:
+        def seed_hand_back() -> bytes | None:
+            """ADR 0140: a seed (a private, git-ignored input) in any commit of the job ends it as a failed hand-back
+            (bad_input) before any push by the worker, and stops the PR the agent may already have opened. Any
+            failure of the scan itself ends it the same way, with its own reason. Only the path is named. None when
+            the job carries no seed."""
+            if not profile.seed_files:
+                return None
+            closed = None
+            try:
+                if not base:  # an entry from before the base was recorded
+                    raise JobFailed(
+                        "bad_input", "cannot check seeds: no base recorded", retryable=False
+                    )
+                found = worktree.committed_seed(path, base, profile.seed_files)
+                if found is None:
+                    return None
+                message = (f"Closed by the fleet worker: a seed file was committed (path: {found}). "
+                           "Its contents must not merge.")  # fmt: skip
+                try:
+                    closed = pr_stop(path, branch, message)
+                except Exception as e:  # noqa: BLE001 - never hides the bad_input
+                    log.warning(
+                        "agent PR stop failed (%s)", type(e).__name__, extra={"job_id": job.job_id}
+                    )
                 raise JobFailed("bad_input", f"seed file committed: {found}", retryable=False)
+            except JobFailed as e:
+                log.warning("agent seed check failed: %s", e, extra={"job_id": job.job_id})
+                return finish("failed", e.reason, pr=closed)
 
         def work() -> bytes:
             # Spec failure table: from here a failure completes the job with a failure hand-back, so it is not rerun
@@ -778,7 +803,8 @@ def make_agent(
                 raise  # the attempt stays recorded with its worktree; cleanup takes it after 7 days without a PR
             except JobFailed as e:
                 return finish("failed", e.reason)
-            no_seed_committed()
+            if (stopped := seed_hand_back()) is not None:
+                return stopped
             decision = None
             may_push = True
             if decisions and _has_decision(seen["doc"]):
@@ -812,7 +838,10 @@ def make_agent(
                 if may_push:
                     pushed = worktree.save_and_push(path, branch, base, profile.seed_files)
                     if not pushed:
-                        no_seed_committed()  # the worker's own commit may be what carried one
+                        if (
+                            stopped := seed_hand_back()
+                        ) is not None:  # the worker's own commit may carry one
+                            return stopped
                         log.warning(
                             "agent work could not be pushed for a decision",
                             extra={"job_id": job.job_id},
@@ -840,7 +869,10 @@ def make_agent(
                 raise
             except JobFailed as e:
                 return finish("failed", e.reason)
-            no_seed_committed()  # the resumed agent may have committed one
+            if (
+                stopped := seed_hand_back()
+            ) is not None:  # the resumed agent may have committed one
+                return stopped
             if not seen["stamp"]["stamped"]:
                 return finish(
                     "failed", "bad_output"

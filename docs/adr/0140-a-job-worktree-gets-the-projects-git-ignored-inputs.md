@@ -26,6 +26,13 @@ the Metaphor mod's check needs two git-ignored files from the main checkout:
 4. **Paths are checked when the profile loads:** relative, no `..`, no drive or leading slash, at most 20 entries.
 5. **Contents are never read, logged or sent.** The worker copies the files; ids and paths only in logs.
 6. Metaphor's profile on the laptop lists the two files above.
+7. **At hand-back the worker scans every commit of the job for a seed path** (`git log --name-only` over
+   `base..HEAD`, so a seed added in one commit and removed in the next is still found), and again after its own
+   "work so far" commit for a decision. A hit fails the job `bad_input` (not retried), as a failed hand-back, not a
+   `/fail`. The worker pushes nothing. If the agent already opened a PR, the worker turns its auto-merge off and
+   closes it with a comment naming the path (never contents), and the hand-back records the PR. These steps are
+   best effort: a `gh` failure is logged by type name and never hides the `bad_input`. A follow-up whose registry
+   entry has no recorded base cannot be scanned and fails `bad_input` the same way.
 
 Separately, with no code change: the Metaphor session adds one line to its brief template, telling jobs to run
 `dotnet` through `scripts/heavy` from the start. Four direct runs in three jobs were refused by the memory gate
@@ -37,6 +44,10 @@ and repeated, each a wasted round-trip.
   2 hours long, and both files change rarely.
 - A machine without the files can no longer run that project's jobs until they exist. This is intended: it fails
   loudly instead of checking less.
+- **A residual the worker cannot close.** The agent pushes its own branch before the scan, so a seed it commits
+  can reach GitHub (as a branch, and as a closed PR's commits) before the worker looks. The scan stops the merge,
+  not the exposure. The project's CI must therefore also refuse a tracked file that matches `.gitignore`. For
+  Metaphor that is a change in the Metaphor repo, not here.
 
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |
@@ -45,6 +56,7 @@ and repeated, each a wasted round-trip.
 | Copy each seed | A symlink or hardlink to the main checkout | A job sees a snapshot, not live edits | A seed gets large (copying costs time) |
 | A missing seed fails the job before Claude runs | Warn and run anyway | A job can't start on a half-set-up machine | Never, for the private list |
 | A seed that isn't git-ignored fails the job | Copy it anyway | A misconfigured profile stops jobs | A project needs a tracked seed (it shouldn't) |
+| Scan at hand-back and close the PR | A worker pre-push hook chained to `hooks_path` (bypassable with `--no-verify`; needs pass-through for every hook name) | A seed can reach GitHub before the scan; the project's CI is the backstop | A hook that cannot be skipped with `--no-verify` and passes every hook name through is cheap to keep |
 | The `scripts/heavy` line goes in the brief template | A line in the worker's preamble | It depends on the Metaphor session's template | A second project needs the same rule |
 
 ## Alternatives considered

@@ -68,6 +68,18 @@ if mode == "slow":
     )
     time.sleep(float(os.environ.get("FAKE_CLAUDE_SLEEP", "1")))
     mode = "ok"
+
+
+def commit_then_remove():
+    """An agent that commits a seed in one commit and removes it in the next: the history still carries it."""
+    seed = os.environ.get("FAKE_CLAUDE_ADD_THEN_REMOVE")
+    if seed:
+        subprocess.run(["git", "add", "-f", seed], check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "oops"], check=True)
+        subprocess.run(["git", "rm", "-q", "--cached", seed], check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "remove it again"], check=True)
+
+
 n = len(list(Path(".").glob("agent-*.txt")))
 Path(f"agent-{n}.txt").write_text("work\n", encoding="utf-8")
 if mode in ("decision", "bad-decision"):
@@ -76,6 +88,11 @@ if mode in ("decision", "bad-decision"):
     if os.environ.get("FAKE_CLAUDE_FORCE_ADD"):
         subprocess.run(["git", "add", "-f", os.environ["FAKE_CLAUDE_FORCE_ADD"]], check=True)
     subprocess.run(["git", "commit", "-q", "-m", "wip: fake agent work"], check=True)
+    commit_then_remove()
+    if os.environ.get(
+        "FAKE_CLAUDE_DROP_IGNORE"
+    ):  # leaves .gitignore edited, uncommitted: the seed's line is gone
+        Path(".gitignore").write_text("# nothing ignored\n", encoding="utf-8")
     Path("notes.md").write_text("found something\n", encoding="utf-8")
     hook = os.environ.get(
         "FAKE_CLAUDE_HOOK"
@@ -107,6 +124,7 @@ subprocess.run(["git", "add", "-A"], check=True)
 if os.environ.get("FAKE_CLAUDE_FORCE_ADD"):  # an agent that commits a git-ignored file (ADR 0140)
     subprocess.run(["git", "add", "-f", os.environ["FAKE_CLAUDE_FORCE_ADD"]], check=True)
 subprocess.run(["git", "commit", "-q", "-m", "feat: fake agent work"], check=True)
+commit_then_remove()
 denied = mode == "denied-call"
 print(json.dumps({
     "type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session,

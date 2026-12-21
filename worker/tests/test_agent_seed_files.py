@@ -1,6 +1,7 @@
 """ADR 0140: a job worktree gets the profile's git-ignored seed files, byte for byte, before Claude starts."""
 
 import os
+import shutil
 import subprocess
 
 import pytest
@@ -189,3 +190,60 @@ def test_a_seed_that_resolves_outside_the_repo_is_refused(tmp_path):
     assert (e.value.reason, e.value.retryable) == ("bad_input", False)
     assert "seed file outside the repo: extracted/secret.txt" in str(e.value)
     assert not (tmp_path / "wt" / "j1" / "extracted").exists()
+
+
+def _link_appears_after_the_first_copy(monkeypatch, tmp_path):
+    """A directory link in the new worktree that leads out of it, standing in for a tracked one in the base commit
+    (a checkout on Windows without symlink rights would not make a real link). It appears once the first seed is
+    copied, so the second seed's target resolves outside the worktree. Returns the folder it leads to."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x.txt").write_text("elsewhere", encoding="utf-8")
+    real = shutil.copyfile
+
+    def copy_then_link(source, target):
+        real(source, target)
+        link = tmp_path / "wt" / "j1" / "extracted"
+        if not link.exists():
+            if os.name == "nt":
+                subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                    capture_output=True,
+                    check=True,
+                )
+            else:
+                link.symlink_to(outside, target_is_directory=True)
+
+    monkeypatch.setattr(worktree.shutil, "copyfile", copy_then_link)
+    return outside
+
+
+def _repo_with_two_seeds(tmp_path):
+    repo, base = _repo(tmp_path)
+    (repo / "secret.txt").write_text("private", encoding="utf-8")
+    (repo / "extracted").mkdir()
+    (repo / "extracted" / "x.txt").write_text("inside", encoding="utf-8")
+    return repo, base
+
+
+def test_a_seed_whose_target_resolves_outside_the_worktree_is_refused(tmp_path, monkeypatch):
+    repo, base = _repo_with_two_seeds(tmp_path)
+    _link_appears_after_the_first_copy(monkeypatch, tmp_path)
+    with pytest.raises(JobFailed) as e:
+        worktree.add(repo, tmp_path / "wt", "j1", base, None, ("secret.txt", "extracted/x.txt"))
+    assert (e.value.reason, e.value.retryable) == ("bad_input", False)
+    assert "seed file outside the worktree: extracted/x.txt" in str(e.value)
+
+
+def test_cleanup_deletes_only_what_was_copied_never_through_a_link_out(tmp_path, monkeypatch):
+    repo, base = _repo_with_two_seeds(tmp_path)
+    outside = _link_appears_after_the_first_copy(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        worktree, "remove", lambda repo, path: False
+    )  # the worktree stays: cleanup unlinks
+    with pytest.raises(JobFailed):
+        worktree.add(repo, tmp_path / "wt", "j1", base, None, ("secret.txt", "extracted/x.txt"))
+    assert not (tmp_path / "wt" / "j1" / "secret.txt").exists()  # the copied one went
+    assert (outside / "x.txt").read_text(
+        encoding="utf-8"
+    ) == "elsewhere"  # the refused one's target did not
