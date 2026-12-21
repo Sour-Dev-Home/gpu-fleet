@@ -42,10 +42,18 @@ def main() -> None:
         payload, dict
     ):  # fail closed: a guard that cannot read the call must not wave it through
         return deny("hook could not read the tool call")
-    tool_input = payload.get("tool_input")
-    command = tool_input.get("command") if isinstance(tool_input, dict) else None
-    if not isinstance(command, str) or not LAUNCH.search(command):
-        return  # no shell command (another tool), or nothing that launches the game
+    if "tool_input" not in payload:
+        return  # no tool input at all: nothing to check
+    tool_input = payload["tool_input"]
+    if not isinstance(tool_input, dict):
+        return deny("hook could not read the tool call (tool_input is not an object)")
+    if "command" not in tool_input:
+        return  # not a shell command (another tool)
+    command = tool_input["command"]
+    if not isinstance(command, str):
+        return deny("hook could not read the tool call (command is not a string)")
+    if not LAUNCH.search(command):
+        return  # nothing that launches the game
     deny(
         "Starting the game is blocked on a fleet worker (ADR 0117): runs that need the game belong to the "
         "desktop. Reading or hashing the exe is fine; list this in denied_calls."
