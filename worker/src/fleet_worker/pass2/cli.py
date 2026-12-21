@@ -390,23 +390,49 @@ def _parser() -> argparse.ArgumentParser:
     rf.add_argument(
         "--scene", action="append", required=True, help="a scene id such as ch1-s001 (repeatable)"
     )
+    sc = ref.add_parser("score", help="judge a draft run against the latest reference version")
+    sc.add_argument("--data", required=True, type=Path)
+    sc.add_argument("--chapter", required=True)
+    sc.add_argument("--draft", required=True, type=Path, help="folder of <scene>/pass2.json drafts")
     return p
 
 
 def _reference(a) -> int:
     from datetime import UTC, datetime
 
-    from . import reference
+    from . import claude_writer, reference, refscore
+    from .config import load_config, speech_cps
 
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         if a.reference == "freeze":
-            now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             print(
                 f"reference: froze {reference.freeze(a.data, a.chapter, a.scene, now)} ({len(a.scene)} scenes)"
             )
             return 0
+        if a.reference == "score":
+            cfg = load_config(a.data)
+            r = refscore.score_run(
+                a.data, a.chapter, a.draft, now, speech_cps(None, cfg), cfg["gap_margin"]
+            )
+            for sid, s in r["scenes"].items():
+                print(
+                    f"{sid} {s['status']} coverage={s['coverage']} false={s['false']} fit={s['fit']} "
+                    f"concise={s['concise']} timely={s['timely']} {'pass' if s['passed'] else 'FAIL'}"
+                )
+            print(
+                f"run {r['run']}: {'passed' if r['passed'] else 'not passed'}; "
+                f"{len(r['spot'])} spot checks to answer"
+            )
+            return 0
     except reference.RefError as e:
         print(f"reference: {e}", file=sys.stderr)
+        return 1
+    except claude_writer.Limit:
+        print("reference: usage limit", file=sys.stderr)
+        return 3
+    except JobFailed as e:  # the reason code only, never the detail
+        print(f"reference: {e.reason}", file=sys.stderr)
         return 1
     return 2
 
