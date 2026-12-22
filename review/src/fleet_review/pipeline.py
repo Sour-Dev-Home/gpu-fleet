@@ -82,6 +82,8 @@ class Command:
     )
     # what the output says was left out, "<scene>: <reason>" each: these commands exit 0 all the same
     left_out: Callable[[list[str]], list[str]] | None = None
+    # asked when its turn comes: the scenes to give with --scene; none, and the command does not run
+    only: Callable[[], tuple[str, ...]] | None = None
 
 
 def _uncut(out: list[str]) -> list[str]:
@@ -332,7 +334,9 @@ class ChapterRunner:
         write = Command(argv, left_out=functools.partial(_unwritten, told))
         # ADR 0145: movie cues where what they name is on screen. Whatever happens the texts are ready for review; a
         # movie with no record is named in the Pass 2 row (pipeline_state)
-        timing = Command(uv("worker", "fleet-pass2", "timing", "--data", data, "--chapter", chapter, *table), ok=(0, 1, 3))  # fmt: skip
+        # only scenes that need it and hold no saved review: timing changes pass2.json (pipeline_state.to_time)
+        timing = Command(uv("worker", "fleet-pass2", "timing", "--data", data, "--chapter", chapter, *table), ok=(0, 1, 3),
+                         only=lambda: self.facts(chapter)["pass2"].to_time)  # fmt: skip
         return [Phase("Preparing", [export]), Phase("Writing", [write], "hook"),
                 Phase("Timing cues", [timing], "hook")]  # fmt: skip
 
@@ -488,7 +492,12 @@ class ChapterRunner:
                     ):
                         out.append(line)
 
-                rc = self.spawn(cmd.argv, self._env(cfg, token if cmd.token else None), on_line, children=run.children)  # fmt: skip
+                argv = cmd.argv
+                if cmd.only is not None:
+                    if not (found := cmd.only()):
+                        continue
+                    argv = [*argv, *(x for s in found for x in ("--scene", s))]
+                rc = self.spawn(argv,self._env(cfg, token if cmd.token else None), on_line, children=run.children)  # fmt: skip
                 if cmd.requeues and rc in cmd.ok:
                     run.dead = []
                 missing = cmd.left_out(out) if cmd.left_out is not None else []

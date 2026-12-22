@@ -20,40 +20,58 @@ A maintainer-side step, `fleet-pass2 timing --data D --chapter C --table T [--sc
 runs after `run` and before review; the chapter pipeline runs it after the pass 2 command.
 
 1. **The model says frames, code owns times.** Sonnet (`visible-v1`) gets one cue's brief and full, the looks of the
-   people they name and frames of the cue's shots plus the next 3 shots (just after each cut, then evenly spaced, at
-   most 36). It answers in which frame each thing first clearly shows. An answer is refused unless every frame was read
-   and every frame number exists.
+   people they name (under the script name, a merged name or a form listed in `names.json`, whole words) and at most 36
+   frames: one just after each cut, most of the rest on the cue's own shots at up to 2 per second, and at most 8 on the
+   next 3 shots. It answers in which frame each thing first clearly shows. An answer is refused unless every frame was
+   read and every frame number exists.
 2. **Only the brief sets the time**, since the mod reads the brief. Up to 0.3 s after `at`: the cue stays. Otherwise
    the new time is `cue_time(target)`, so never mid-line.
-3. **Two looks before a change.** Only a cue the first look would change gets a second, independent one. It moves when
-   both agree within 0.6 s, to the later time. When they disagree it stays and is flagged.
+3. **Two looks before a change.** Only a cue the first look would change gets a second, independent one. They agree when
+   the times seen, or the times they come out as after speech, are within the limit: 0.6 s, or one step of the frames
+   where the thing was seen if that is longer. The cue moves to the later resulting time. When they disagree it stays
+   and is flagged.
 4. **Reword instead of move** when the new time is past the start of the shot after the cue's last one, less than 1 s
    before the next cue's new time, more than 5 s later, or something in the brief is never found. `reword-v1` (no tools)
    gets the text, the allowed times with what is visible at each, and the shots' descriptions. Code checks the time, the
    sentence rules, the caps and the scene's answer checks (unrevealed names, script runs, scaffolding), then looks at the
-   frames once for the new text. After 3 tries the old text and time stay and the cue is flagged. One cue in, one cue
-   out, and importance does not change.
+   frames once for the new text: what the brief names, and what only the long form names, must show by the chosen time
+   or earlier in those frames. After 3 tries the old text and time stay and the cue is flagged. One cue in, one cue out,
+   and importance does not change.
 5. **The file.** `after` and `silence_after` follow a moved cue, only where the entry already had them. Unresolved cues
-   get the soft flag `cue-early` (ids and times). A `timing` record holds the version, a hash of what was checked (texts,
-   times, shots, spoken lines, looks, prompt versions) and each cue's outcome and old and new time; a scene whose record
-   still matches makes no call. `key` is untouched, so `run` still skips the scene.
+   get the soft flag `cue-early` (ids and times). A note about a cue's text is removed only when the cue was reworded,
+   one about its time only when the time changed. A `timing` record holds the version, a hash of what was checked
+   (texts, times, shots, spoken lines, looks, prompt versions), whether every call answered, and each cue's outcome and
+   old and new time; a complete record that still matches makes no call. `key` is untouched, so `run` still skips the
+   scene.
 6. **Never changed:** a hand-made scene. `--report` writes nothing and asks for no rewording.
-7. **Failures.** The usage limit stops with exit 3 and keeps finished scenes. A failed scene keeps its file. At most 3
-   calls run at once. In the pipeline a failure does not block review: the Pass 2 row names the movie scenes with no
-   record.
+7. **Failures.** A look refused twice or timed out, or a rewording call that fails, leaves only that cue: unchanged,
+   flagged, the record not complete, so the next run asks again. A scene in which every look failed keeps its file. The
+   usage limit stops with exit 3 and keeps finished scenes. Finished looks are kept in `<scene>/timing-looks.json`
+   (derived text, in the data folder only), keyed by a hash of the prompt version, the cue's texts, the looks sent, its
+   shots and their frames, and the look's number, so a run after a limit does not repeat them. At most 3 calls run at
+   once. An id given to `--scene` that the chapter does not have exits 1.
+8. **In the pipeline** only movie scenes with no complete record and no saved review on their current `pass2.json` are
+   timed, each named with `--scene`; with none, no command runs. A failure does not block review: the Pass 2 row names
+   the unchecked scenes and gives the command.
 
 **What is sent** (subscription only, as ADR 0104 and 0106): frames of the cue's shots and the next 3, one cue's brief and
-full, the looks and labels of the people named there (with the script name only when the text already uses it) and, to
-reword, the shots' descriptions. Sentences holding a script run are dropped from looks and descriptions. No game line is
-sent.
+full as they are, the looks and labels of the people named there (with the script name only when the text already uses
+it) and, to reword, the shots' descriptions. Sentences holding a script run are dropped from looks and descriptions. No
+line of the script table is put in a prompt, but **frames can show burned-in subtitles**, and the cue's own text is not
+filtered again (pass 2 checked it, and a reviewer may have changed it since).
 
 ## Consequences
 - **Timing a scene already saved in review makes that review stale:** the file's bytes change, and reviews are bound to
-  them. Run `timing` before reviewing, as the pipeline does.
+  them. The pipeline never does this to a review that was saved before it started timing. A run by hand can, and so can
+  a review saved while the calls are running. Run `timing` before reviewing.
+- **Precision on long shots.** With the next shots present, the cue's own shots get 28 frames: a frame each 0.5 s up to
+  about 14 s of them, about 1.1 s at 30 s and 2.2 s at 60 s. A moved time can be up to that much late, and two looks one
+  such step apart count as agreeing. The next shots are coarser still; a cue cannot move there, only be reworded.
 - A movie cue may now sit later than its shot's start, and its text may be shorter than the writer's.
 - A reader of `pass2.json` accepts the `timing` key; a hand draft never carries it.
-- The record stops a re-run from asking again, so an unresolved cue stays unresolved until something it was checked
-  against changes. `--report` prints what it would do.
+- The record stops a re-run from asking again, so a cue unresolved for any reason but a failed call stays unresolved
+  until something it was checked against changes. Kept looks are reused then too: delete `timing-looks.json` to look
+  afresh. `--report` prints what it would do.
 - The calls and frames of a chapter are not yet measured for this command. The `::limits` readings show while the
   pipeline runs it, but its tokens are not in the Pass 2 row's count.
 - Not yet heard in the game.
@@ -71,4 +89,5 @@ sent.
 
 ## Alternatives considered
 - **Ask the writer for the time:** it sees descriptions, not frames, and one answer covers a whole scene.
-- **Detect objects locally:** no local model was tried for this; the trial that gave the numbers above used Sonnet.
+- **A local model for the frames:** ADR 0104 found local models weaker than Sonnet at describing frames. None was
+  measured on this task.

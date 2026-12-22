@@ -1650,18 +1650,22 @@ fleet-pass2 run --data <data> --chapter ch1 --table <table> --out <folder to try
 
 ### Cue timing (`fleet-pass2 timing`, ADR 0145)
 Movies only. Run it after `run` and **before reviewing**: it changes `pass2.json`, so a review saved on the old file goes
-stale. The Pipeline page's Pass 2 step runs it by itself after writing. It **sends frames, cue texts, the looks of the
-people they name and, for a rewording, shot descriptions to Anthropic**, on the subscription.
+stale. The Pipeline page's Pass 2 step runs it by itself after writing, only for scenes that need it and have no saved
+review. A run by hand checks no review: it can make one stale. It **sends frames (which can show burned-in subtitles),
+cue texts, the looks of the people they name and, for a rewording, shot descriptions to Anthropic**, on the
+subscription.
 ```bash
 fleet-pass2 timing --data <data> --chapter ch1 --table <table> --report        # writes nothing, prints ids and times
 fleet-pass2 timing --data <data> --chapter ch1 --table <table> [--scene ch1-s001 ...]
 ```
 - A scene made by hand is skipped; `--report` shows what it would get. `--report` makes the frame calls but asks for no
   rewording, and it skips a scene whose record still matches.
+- Finished looks are kept in `<scene>/timing-looks.json` (derived text) and reused. Delete it to look afresh.
 - Each line is `<scene> <cue> moved|reworded|unresolved|reword <old> -> <new>`, in seconds from the scene's start. Kept
   cues are only counted. An `unresolved` cue is unchanged and the pass 2 page shows the `cue-early` note on it.
-- Exit 3 is the usage limit: run it again later, finished scenes are not asked again. Exit 1 means a scene failed; its
-  file is unchanged.
+- Exit 3 is the usage limit: run it again later, finished scenes and looks are not asked again. Exit 1 means a scene
+  failed (its file is unchanged) or a `--scene` id is not in the chapter.
+- `(a call failed)` on a line: a look or rewording timed out or was refused. Run the command again for that cue.
 
 ### Reference set (ADR 0134)
 Every `fleet-pass2 run` without `--scene` (with or without `--out`) is refused until the reference gate passes. The

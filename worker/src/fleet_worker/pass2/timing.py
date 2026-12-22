@@ -1,7 +1,10 @@
 """fleet-pass2 timing: each movie cue where what its brief names is on screen (ADR 0145). Sonnet through Claude Code on
 the subscription says in which frame each thing first shows; code turns that into times. A cue that cannot just move is
-reworded once, text only, and the new text is looked at too. Sends frames, one cue's text, the looks of the people it
-names and, to reword, the shots' descriptions; never the game's lines.
+reworded once, text only, and the new text is looked at too. Sends frames, one cue's text as it is, the looks of the
+people it names and, to reword, the shots' descriptions. No line of the script table is put in a prompt, but frames can
+show burned-in subtitles.
+
+Finished looks are kept in <scene>/timing-looks.json (derived text), so a run after the usage limit does not ask again.
 
 Printed: scene and cue ids, outcomes, times and counts. Never a text, a name or an exception's message."""
 
@@ -42,22 +45,28 @@ VISIBLE = "visible-v1"
 REWORD = "reword-v1"
 
 KEEP = 0.3  # a thing on screen this soon after a cue's time is on screen at it
-AGREE = 0.6  # two looks this close say the same (frames are about half a second apart)
+AGREE = 0.6  # two looks this close say the same; where frames are further apart than this, one step of them does
+FRAME = 0.05  # a frame taken for a time sits this close to it
 GAP = 1.0  # the least time before the next cue
 WAIT = 5.0  # the longest a cue may be moved
 AHEAD = 3  # shots looked at after the cue's last one
 MAX_FRAMES = 36
+LATER = (
+    8  # of them, for the shots after the cue's own (more only when those shots have more pieces)
+)
+STEP = 0.5  # the closest two frames are taken
 MAX_TURNS = 60
 CALLS = 3  # at once
 TRIES = 3  # rewordings of one cue
 LOOK_TIMEOUT = 600
 REWORD_TIMEOUT = 240
-OVERTAKEN = (
-    "over-cap",
-    "fragment",
-    "cue-sentences",
-    "cue-over-speech",
-)  # reasons about a cue's old text or time
+TEXT_FLAGS = ("over-cap", "fragment", "cue-sentences")  # reasons about a cue's text
+TIME_FLAGS = ("cue-over-speech",)  # reasons about its time
+FAILED_LOOK = (
+    BadAnswer,
+    Unread,
+)  # a look that timed out or was refused: its cue waits, the scene goes on
+LOOKS_FILE = "timing-looks.json"
 
 
 class _Stopped(Exception):
@@ -101,32 +110,44 @@ def shot_starts(pieces: list[Piece]) -> dict[int, float]:
     return out
 
 
-def plan(shots: list[int], pieces: list[Piece]) -> list[tuple[Piece, list[float]]]:
-    """(piece, times in its clip) for the cue's shots and the next AHEAD: just after each piece's start, then evenly
-    spaced, at most MAX_FRAMES in all."""
-    every = sorted({p.shot for p in pieces})
-    use = [n for n in every if n >= min(shots)]
-    use = use[: sum(n <= max(shots) for n in use) + AHEAD]
-    mine = [p for p in pieces if p.shot in use]
-    if len(mine) > MAX_FRAMES:
-        mine = [mine[round(i * (len(mine) - 1) / (MAX_FRAMES - 1))] for i in range(MAX_FRAMES)]
-    room = MAX_FRAMES - len(mine)
-    step = max(0.5, sum(p.length for p in mine) / room) if room else float("inf")
+def _spaced(pieces: list[Piece], room: int) -> list[tuple[Piece, list[float], float]]:
+    """Each piece's first frame, then `room` more spread evenly over them; with the most two frames are apart."""
+    step = max(STEP, sum(p.length for p in pieces) / room) if room else float("inf")
     out = []
-    for p in mine:
+    for p in pieces:
         first = min(0.12, p.length / 2)
         times, k = [first], 1
         while room and (t := first + k * step) < p.length - 0.05:
             times.append(t)
             k, room = k + 1, room - 1
-        out.append((p, times))
+        out.append((p, times, min(step, p.length)))
     return out
+
+
+def plan(shots: list[int], pieces: list[Piece]) -> list[tuple[Piece, list[float], float]]:
+    """(piece, times in its clip, step) for the cue's shots and the next AHEAD, at most MAX_FRAMES: always one just
+    after each piece's start; most of the rest on the cue's own shots, where it can move to."""
+    every = sorted({p.shot for p in pieces})
+    ahead = [n for n in every if n > max(shots)][:AHEAD]
+    mine = [p for p in pieces if min(shots) <= p.shot <= max(shots)]
+    later = [p for p in pieces if p.shot in ahead]
+    if len(mine) + len(later) > MAX_FRAMES:
+        later = [next(p for p in later if p.shot == n) for n in ahead]  # one after each cut
+        most = MAX_FRAMES - len(later)
+        if len(mine) > most:
+            mine = [mine[round(i * (len(mine) - 1) / (most - 1))] for i in range(most)]
+    extra = max(0, min(LATER - len(later), MAX_FRAMES - len(mine) - len(later))) if later else 0
+    return _spaced(mine, MAX_FRAMES - len(mine) - len(later) - extra) + _spaced(later, extra)
 
 
 def looks_for(ch: Chapter, text: str, runs: set, n: int) -> str:
     """The looks of the people the text really names, each with the name it uses. Matched on the script name(s) or the
-    whole label, never on a label's words ("with" once matched the whole cast)."""
+    whole label, never on a label's words ("with" once matched the whole cast). The forms names.json lists for a
+    script name count as that name."""
     exact = exact_case_forms(ch.names)
+    forms: dict[str, list[str]] = {}
+    for sp in ch.names or []:
+        forms.setdefault(sp["speaker"].casefold(), []).extend(f.strip() for f in sp["forms"])
     rows = []
     for e in ch.bible:
         if e.get("kind", "character") != "character" or not e.get("full"):
@@ -136,6 +157,7 @@ def looks_for(ch: Chapter, text: str, runs: set, n: int) -> str:
             for s in [e.get("speaker"), *e.get("also_speakers", [])]
             if isinstance(s, str) and s.strip()
         ]
+        names += [f for name in names for f in forms.get(name.casefold(), [])]
         said = names_in(text, names, exact)
         label = (e.get("label") or "").strip()
         if not said and not (label and names_in(text, [label])):
@@ -181,7 +203,7 @@ def look(
     args[args.index("--max-turns") + 1] = str(MAX_TURNS)
     with tempfile.TemporaryDirectory() as tmp:
         names, times = [], []
-        for piece, wanted in plan(shots, pieces):
+        for piece, wanted, _ in plan(shots, pieces):
             for f in pass1.extract_frames(piece.clip, cfg, times=wanted):
                 t = piece.start + f.time
                 name = f"f{len(names) + 1:02d}_shot{piece.shot}_t{t:.2f}.jpg"
@@ -211,7 +233,8 @@ def look(
             if (bad or got == 0) and _LIMIT.search(said):
                 raise LookLimit("usage limit")
             if bad:
-                raise BadAnswer("no result" if result is None else "error result")
+                failure = BadAnswer("no result" if result is None else "error result")
+                continue
             if got < len(names):
                 failure = Unread(f"read {got} of {len(names)} frames")
                 continue
@@ -260,6 +283,33 @@ def _parallel(jobs: list[Callable]) -> list:
     return [f.result() for f in futures]
 
 
+class Kept:
+    """A scene's finished looks, on disk in its folder (their words are derived text), so that a run stopped by the
+    usage limit does not ask them again. write False (--report): read only."""
+
+    def __init__(self, path: Path, write: bool):
+        self.path, self.write, self.lock = path, write, threading.Lock()
+        try:
+            looks = json.loads(path.read_text(encoding="utf-8"))["looks"]
+        except (OSError, ValueError, KeyError, TypeError):
+            looks = None
+        self.looks: dict = looks if isinstance(looks, dict) else {}
+
+    def get(self, key: str) -> list[Thing] | None:
+        with self.lock:
+            rows = self.looks.get(key)
+        try:
+            return None if rows is None else [Thing(*r) for r in rows]
+        except TypeError:
+            return None
+
+    def put(self, key: str, things: list[Thing]) -> None:
+        with self.lock:
+            self.looks[key] = [dataclasses.astuple(t) for t in things]
+            if self.write:
+                _write_atomic(self.path, {"looks": self.looks})
+
+
 @dataclasses.dataclass
 class Scene:
     """What one scene's cues are checked against."""
@@ -275,12 +325,41 @@ class Scene:
     pieces: list
     runs: set
     n: int
+    kept: Kept
+    answered: int = 0  # looks that gave an answer, kept ones included
+    failed: int = 0
 
     def looks(self, brief: str, full: str) -> str:
         return looks_for(self.ch, f"{brief} {full}", self.runs, self.n)
 
-    def look(self, e: dict, brief: str, full: str) -> list[Thing]:
-        return look(brief, full, self.looks(brief, full), e["shots"], self.pieces, self.run)
+    def look(self, e: dict, brief: str, full: str, number: int) -> list[Thing]:
+        """Look `number` at this text: the kept answer when everything it was made from is the same."""
+        looks = self.looks(brief, full)
+        frames = [[p.shot, round(p.start, 3), p.sha256, [round(t, 3) for t in times]]
+                  for p, times, _ in plan(e["shots"], self.pieces)]  # fmt: skip
+        said = [VISIBLE, brief, full, looks, e["shots"], frames, number]
+        key = hashlib.sha256(json.dumps(said, ensure_ascii=False).encode("utf-8")).hexdigest()
+        things = self.kept.get(key)
+        if things is None:
+            try:
+                things = look(brief, full, looks, e["shots"], self.pieces, self.run)
+            except FAILED_LOOK:
+                with self.kept.lock:
+                    self.failed += 1
+                raise
+            self.kept.put(key, things)
+        with self.kept.lock:
+            self.answered += 1
+        return things
+
+    def agreement(self, shots: list[int], seen: list[float]) -> float:
+        """How far apart two looks' times may be: AGREE, or one step of the frames where the thing was seen."""
+        frames = plan(shots, self.pieces)
+        step = max(
+            (s for p, _, s in frames for t in seen if p.start - 1e-6 <= t < p.start + p.length),
+            default=0.0,
+        )
+        return (step + FRAME if step > AGREE else AGREE) + 1e-6
 
     def limit(self, e: dict) -> float:
         """The start of the shot after the cue's last one, else the scene's end."""
@@ -347,8 +426,9 @@ def reword(
         else:
             bad = ["schema: answer {at, brief, full}"]
         if not bad:
-            seen = sc.look(e, brief, full)
-            late = [t for t in seen if t.short and (t.at is None or t.at > slot + KEEP)]
+            seen = sc.look(e, brief, full, 1)
+            # the long form too: what it names shows by then, or showed earlier in these frames
+            late = [t for t in seen if t.at is None or t.at > slot + KEEP]
             if not late:
                 return {"at": slot, "brief": brief, "full": full}
             bad = [f"'{t.what}' is not on screen" if t.at is None else f"'{t.what}' is on screen only from {t.at:.1f}"
@@ -394,19 +474,17 @@ def _retime(sc: Scene, e: dict, at: float) -> None:
         e["after"] = next((key for t, key in reversed(sc.lines) if t <= at + 0.02), None)
 
 
-def _flags(doc: dict, changed: set[str], early: list[str]) -> list[dict]:
+def _flags(doc: dict, reworded: set[str], retimed: set[str], early: list[str]) -> list[dict]:
+    """The flags without the reasons a change overtook: about a text only when it was reworded, about a time only when
+    the time changed."""
+    gone = dict.fromkeys(TEXT_FLAGS, reworded) | dict.fromkeys(TIME_FLAGS, retimed)
     out = []
     for f in doc.get("flags", []):
         if isinstance(f, dict) and f.get("flag") == "cue-early":
             continue
-        if (
-            isinstance(f, dict)
-            and f.get("flag") in OVERTAKEN
-            and isinstance(f.get("reasons"), list)
-        ):
-            left = [
-                r for r in f["reasons"] if not (isinstance(r, str) and r.split(" ")[0] in changed)
-            ]
+        if isinstance(f, dict) and f.get("flag") in gone and isinstance(f.get("reasons"), list):
+            ids = gone[f["flag"]]
+            left = [r for r in f["reasons"] if not (isinstance(r, str) and r.split(" ")[0] in ids)]
             if not left:
                 continue
             f = {**f, "reasons": left}
@@ -419,17 +497,25 @@ def time_cues(sc: Scene, doc: dict, report: bool) -> list[dict]:
     cues = _cues(doc)
     checked = [e for e in cues if _checkable(e)]
 
-    def first_look(e: dict) -> Callable:
-        return lambda: sc.look(e, e["brief"], e.get("full", ""))
+    def a_look(e: dict, number: int) -> Callable:
+        def job() -> list[Thing] | None:  # None: this look failed
+            try:
+                return sc.look(e, e["brief"], e.get("full", ""), number)
+            except FAILED_LOOK:
+                return None
+
+        return job
 
     looked = {
         e["id"]: [things]
-        for e, things in zip(checked, _parallel([first_look(e) for e in checked]), strict=True)
+        for e, things in zip(checked, _parallel([a_look(e, 1) for e in checked]), strict=True)
     }
-    wanted = [e for e in checked
-              if _missing(looked[e["id"]][0]) or _when(looked[e["id"]][0], e["at"], sc.spans, sc.end) != e["at"]]  # fmt: skip
-    for e, things in zip(wanted, _parallel([first_look(e) for e in wanted]), strict=True):
+    wanted = [e for e in checked if (first := looked[e["id"]][0]) is not None
+              and (_missing(first) or _when(first, e["at"], sc.spans, sc.end) != e["at"])]  # fmt: skip
+    for e, things in zip(wanted, _parallel([a_look(e, 2) for e in wanted]), strict=True):
         looked[e["id"]].append(things)
+    if sc.failed and not sc.answered:
+        raise BadAnswer("every look failed")
 
     rows: dict[str, dict] = {}
     next_at = None
@@ -446,13 +532,19 @@ def _decide(
 ) -> dict:
     at = e["at"]
     row = {"id": e["id"], "outcome": "keep", "from": at, "to": at}
+    failed = {**row, "outcome": "unresolved", "failed": True}  # asked again on the next run
+    if None in looked:
+        return failed
     if len(looked) == 1:
         return row
     if _missing(looked[0]) != _missing(looked[1]):
         return {**row, "outcome": "unresolved"}
     if not _missing(looked[0]):
         first, second = (_when(x, at, sc.spans, sc.end) for x in looked)
-        if abs(first - second) > AGREE:
+        # as seen, or as they come out once past speech: either may agree
+        seen = [max(t.at for t in one if t.short) for one in looked]
+        limit = sc.agreement(e["shots"], seen)
+        if abs(seen[0] - seen[1]) > limit and abs(first - second) > limit:
             return {**row, "outcome": "unresolved"}
         new = max(first, second)
         if new == at:
@@ -467,7 +559,10 @@ def _decide(
             return {**row, "outcome": "moved", "to": e["at"]}
     if report:
         return {**row, "outcome": "reword"}
-    got = reword(sc, e, looked, next_at, Checks(**doc["checks"]))
+    try:
+        got = reword(sc, e, looked, next_at, Checks(**doc["checks"]))
+    except (*FAILED_LOOK, JobFailed):  # the rewording call or its look timed out or was refused
+        return failed
     if got is None:
         return {**row, "outcome": "unresolved"}
     e["brief"], e["full"] = got["brief"], got["full"]
@@ -493,11 +588,13 @@ def time_scene(ch: Chapter, data: Path, s: dict, cfg: dict, report: bool, run: C
                spans=[(x["t"] - start, x["end"] - start) for x in lines],
                lines=[(x["t"] - start, key_of(x["event"], x["order"])) for x in lines],
                pieces=pieces_of(data, name, start),
-               runs=script_runs([r["text"] for r in ch.rows if isinstance(r.get("text"), str)], n), n=n)  # fmt: skip
+               runs=script_runs([r["text"] for r in ch.rows if isinstance(r.get("text"), str)], n), n=n,
+               kept=Kept(data / name / LOOKS_FILE, write=not report))  # fmt: skip
     record = doc.get("timing")
     if (
         isinstance(record, dict)
         and record.get("version") == VERSION
+        and record.get("complete") is not False  # a call failed: that cue is asked again
         and record.get("inputs") == inputs_hash(sc, doc)
     ):
         print(f"{name} timing: cached", flush=True)
@@ -506,14 +603,18 @@ def time_scene(ch: Chapter, data: Path, s: dict, cfg: dict, report: bool, run: C
     for r in rows:
         if r["outcome"] != "keep":
             to = "" if r["outcome"] == "reword" else f" -> {r['to']:.2f}"
+            to += " (a call failed)" if r.get("failed") else ""
             print(f"{name} {r['id']} {r['outcome']} {r['from']:.2f}{to}", flush=True)
     counts = " ".join(f"{k}={sum(r['outcome'] == k for r in rows)}" for k in dict.fromkeys(
         ["keep", "moved", "reword" if report else "reworded", "unresolved"]))  # fmt: skip
     if not report:
-        changed = {r["id"] for r in rows if r["outcome"] in ("moved", "reworded")}
+        reworded = {r["id"] for r in rows if r["outcome"] == "reworded"}
+        retimed = {r["id"] for r in rows if r["to"] != r["from"]}
         early = [f"{r['id']} at {r['to']:.2f} s" for r in rows if r["outcome"] == "unresolved"]
-        doc["flags"] = _flags(doc, changed, early)
-        doc["timing"] = {"version": VERSION, "inputs": inputs_hash(sc, doc), "cues": rows}
+        doc["flags"] = _flags(doc, reworded, retimed, early)
+        complete = not any(r.get("failed") for r in rows)
+        doc["timing"] = {"version": VERSION, "inputs": inputs_hash(sc, doc), "complete": complete,
+                         "cues": rows}  # fmt: skip
         if (
             path.read_bytes() != raw
         ):  # saved in the editor, or written again, while the model looked
@@ -525,14 +626,19 @@ def time_scene(ch: Chapter, data: Path, s: dict, cfg: dict, report: bool, run: C
 def time_chapter(
     ch: Chapter, data: Path, cfg: dict, only: list[str], *, report: bool, run: Callable
 ) -> int:
-    """Every movie scene, or those in `only`. 0 done, 1 a scene failed (its file is untouched), 3 the usage limit
-    stopped it (finished scenes are kept)."""
+    """Every movie scene, or those in `only`. 0 done, 1 a scene failed (its file is untouched) or one in `only` is not
+    in the chapter, 3 the usage limit stopped it (finished scenes are kept)."""
     scenes = [s for s in ch.scenes if not only or s["scene"] in only]
     films = [s for s in scenes if s["kind"] == "movie"]
     for s in scenes:
         if only and s not in films:
             print(f"{s['scene']} timing: skipped, not a movie", flush=True)
     failed = 0
+    known = {s["scene"] for s in ch.scenes}
+    for name in dict.fromkeys(only):
+        if name not in known:
+            print(f"{name} timing: skipped, not in the chapter", flush=True)
+            failed += 1
     for i, s in enumerate(films):
         progress("timing", i, len(films), s["scene"])
         try:

@@ -34,6 +34,7 @@ class Fact:
     items: list[dict] = field(default_factory=list)  # [{"scene", "done", "total"}]
     url: str | None = None
     note: str | None = None
+    to_time: tuple[str, ...] = ()  # pass 2: the movie scenes the pipeline may time (ADR 0145)
 
     @property
     def complete(self) -> bool:
@@ -348,14 +349,29 @@ def facts(
         return read_by[s] == pass2_inputs(data, chapter, s)
 
     def untimed(s: str) -> bool:
-        """A movie scene pass 2 wrote whose cue times were never checked (ADR 0145). A hand-made one never is."""
+        """A movie scene pass 2 wrote with a cue time still to check (ADR 0145). A hand-made one never is."""
         doc = _doc(data / s / "pass2.json")
+        record = doc.get("timing")
         return (doc.get("kind") == "movie" and not pass2rules.is_hand(doc)
-                and not isinstance(doc.get("timing"), dict))  # fmt: skip
+                and (not isinstance(record, dict) or record.get("complete") is False))  # fmt: skip
+
+    def reviewed_as_is(s: str) -> bool:
+        """Work saved on this very pass2.json, an undone one too: timing changes the file and would make it stale."""
+        try:
+            sha = hashlib.sha256((data / s / "pass2.json").read_bytes()).hexdigest()
+        except OSError:
+            return False
+        return any(c.based_on == sha and c.target.startswith("pass2") for c in store.history(s))
 
     out["pass2"] = _sum(flags({s: written(s) for s in told}))
     if late := [s for s in told if untimed(s)]:
-        out["pass2"] = replace(out["pass2"], note=f"Cue times not checked: {', '.join(late)}.")
+        held = [s for s in late if reviewed_as_is(s)]
+        only = "".join(f" --scene {s}" for s in late)
+        note = f"Cue times not checked: {', '.join(late)}."
+        if held:  # before the command, so that the note ends where the command does
+            note += f" {', '.join(held)} has a saved review, which timing would make stale."
+        note += f" To check, run: fleet-pass2 timing --data <data> --chapter {chapter} --table <table>{only}"
+        out["pass2"] = replace(out["pass2"], note=note, to_time=tuple(s for s in late if s not in held))  # fmt: skip
     blocked = seen_blocks(data, store, [s for s in scenes if s.chapter == chapter])  # ADR 0116
     cards = {s: _scene_card_for(data, s, store, blocked) for s in told}
     reviewed = _sum(flags({s: isinstance(c, dict) for s, c in cards.items()}))

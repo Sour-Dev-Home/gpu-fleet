@@ -2345,3 +2345,8 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   where the two looks' answer was consistent, the character is visible from the cut, and the maintainer confirmed it. A
   by-ear verdict and a frame verdict can differ: check the frames before changing a cue.
 - **Not done yet:** the second listen in the game. Until then the new times are only the model's reading of frames.
+- **What an independent review caught, with every test green:** a move also removed the notes about the cue's text; two
+  looks that saw the same moment could disagree only because one time was pushed past speech; long shots got frames
+  seconds apart under a 0.6 s limit; one timeout threw away a whole scene's calls; the pipeline could make a saved review
+  stale; and the docs said no game line is sent, although frames can show subtitles. Lesson: tests written by the author
+  of a step check what the author thought of; the review asked what a failure, a rerun and a long shot do.

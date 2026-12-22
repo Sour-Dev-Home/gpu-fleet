@@ -2,6 +2,7 @@
 subprocess.run; every name, look and text is invented. Scene times are seconds from the scene's start: eight shots of
 4 s, one spoken line at 5.0 to 7.0."""
 
+import itertools
 import json
 import re
 import shutil
@@ -11,7 +12,7 @@ import time
 from pathlib import Path
 
 import pytest
-from fleet_worker.pass2 import cli
+from fleet_worker.pass2 import cli, timing
 from pass2_fixtures import write
 from videos import make_mp4
 
@@ -57,6 +58,8 @@ class World:
         self.asked: list[dict] = []  # per reword call: its payload and note
         self.read_all, self.bad_frame, self.limit_on = True, None, None
         self.active, self.peak, self.delay = 0, 0, 0.0
+        self.hang: set = set()  # briefs, or (brief, look number), whose look times out
+        self.envs: list = []  # (kind of call, the environment it got)
         self.lock = threading.Lock()
         monkeypatch.setattr(shutil, "which", lambda name: name)
         monkeypatch.setattr(subprocess, "run", self.run)
@@ -105,6 +108,7 @@ class World:
             self.peak = max(self.peak, self.active)
         try:
             time.sleep(self.delay)
+            self.envs.append(("reword" if "--json-schema" in cmd else "look", kw.get("env")))
             out = self._reword(input) if "--json-schema" in cmd else self._look(cwd, input)
         finally:
             with self.lock:
@@ -126,7 +130,9 @@ class World:
         with self.lock:
             self.looks.append({"brief": brief, "prompt": prompt, "names": names})
             nth = sum(x["brief"] == brief for x in self.looks)
-        if self.limit_on == brief:
+        if brief in self.hang or (brief, nth) in self.hang:
+            raise subprocess.TimeoutExpired("claude", 1)
+        if self.limit_on in (brief, (brief, nth)):
             return json.dumps({"type": "result", "subtype": "success", "is_error": True,
                                "result": "Claude AI usage limit reached"})  # fmt: skip
         script = self.seen.get(brief, [[("short", 0.0)]])
@@ -497,3 +503,190 @@ def test_a_moved_cue_drops_the_over_speech_note_about_its_old_time(world):
     world.seen = said(1, 10.0)
     assert world.timing() == 0
     assert doc(path)["flags"] == [{"flag": "cue-over-speech", "reasons": ["silent:9 too"]}]
+
+
+# ---- flags: only what the change overtook ----
+def _old_flags():
+    names = ("over-cap", "fragment", "cue-sentences", "cue-over-speech")
+    return [{"flag": f, "reasons": [f"silent:1 {f}"]} for f in names]
+
+
+def test_a_moved_cue_keeps_the_notes_about_its_text(world):
+    path = world.scene("ch1-s001", [cue(1, 8.0, [3])], flags=_old_flags())
+    world.seen = said(1, 10.0)
+    assert world.timing() == 0
+    assert [f["flag"] for f in doc(path)["flags"]] == ["over-cap", "fragment", "cue-sentences"]
+
+
+def test_a_cue_reworded_at_the_same_time_keeps_the_note_about_its_time(world):
+    path = world.scene("ch1-s001", [cue(1, 8.0, [3])], flags=_old_flags())
+    world.seen = said(1, None)
+    world.rewords = [reword(8.0)]
+    assert world.timing() == 0
+    assert [f["flag"] for f in doc(path)["flags"]] == ["cue-over-speech"]
+
+
+# ---- agreement ----
+@pytest.mark.parametrize(
+    "seen", [(4.6, 5.1), (5.1, 6.5)], ids=["raw-times-agree", "resulting-times-agree"]
+)
+def test_two_looks_agree_on_either_the_seen_or_the_resulting_times(world, seen):
+    path = world.scene("ch1-s001", [cue(1, 4.0, [2])])  # a line is spoken from 5.0 to 7.0
+    world.seen = said(1, *seen)
+    assert world.timing() == 0
+    assert outcomes(path) == {"silent:1": "moved"} and entry(path, 1)["at"] == 7.0
+
+
+def test_where_frames_are_further_apart_than_the_limit_one_step_still_agrees(world):
+    path = world.scene("ch1-s001", [cue(1, 8.0, [3, 4, 5, 6, 7, 8])])  # 24 s: a frame each 0.8 s
+    world.seen = said(1, 9.7, 10.5)
+    assert world.timing() == 0
+    assert outcomes(path) == {"silent:1": "moved"} and 10.4 <= entry(path, 1)["at"] <= 10.6
+
+
+# ---- frame spacing ----
+def _planned(length):
+    """Four shots of this length, the cue in the first: shot -> the times taken in it."""
+    pieces = [timing.Piece(n, length * (n - 1), length, Path("x.mp4"), "s", 1) for n in range(1, 5)]
+    return {p.shot: times for p, times, *_ in timing.plan([1], pieces)}
+
+
+@pytest.mark.parametrize(("length", "step"), [(8.0, 0.5), (14.0, 0.53), (30.0, 1.12)])
+def test_most_frames_go_to_the_cues_own_shots(length, step):
+    got = _planned(length)
+    own = got.pop(1)
+    later = sum(map(len, got.values()))
+    assert max(b - a for a, b in itertools.pairwise(own)) <= step + 1e-6
+    assert later <= 8 and len(own) + later <= 36
+    assert [t[0] for t in got.values()] == [0.12, 0.12, 0.12]
+
+
+# ---- a look that fails ----
+def test_a_look_that_times_out_leaves_that_cue_and_is_asked_again_next_run(world):
+    path = world.scene("ch1-s001", [cue(1, 8.0, [3]), cue(2, 16.0, [5])])
+    world.seen = said(1, 10.0) | said(2, 18.0)
+    world.hang = {"Cue number 2 shows here."}
+    assert world.timing() == 0
+    assert outcomes(path) == {"silent:1": "moved", "silent:2": "unresolved"}
+    assert [r.split()[0] for r in early(path)] == ["silent:2"]
+    assert doc(path)["timing"]["complete"] is False
+    world.hang, asked = set(), len(world.looks)
+    assert world.timing() == 0
+    assert {x["brief"] for x in world.looks[asked:]} == {"Cue number 2 shows here."}
+    assert outcomes(path)["silent:2"] == "moved" and not early(path)
+    assert doc(path)["timing"]["complete"] is True
+
+
+def test_a_look_refused_twice_fails_only_its_own_cue(world):
+    path = world.scene("ch1-s001", [cue(1, 8.0, [3]), cue(2, 16.0, [5])])
+    world.seen = said(2, 18.0, form="long")
+    assert world.timing() == 0
+    assert outcomes(path) == {"silent:1": "keep", "silent:2": "unresolved"}
+    assert sum(x["brief"] == "Cue number 2 shows here." for x in world.looks) == 2
+
+
+def test_a_scene_whose_every_look_failed_is_left_unchanged(world):
+    path = world.scene("ch1-s001", [cue(1, 8.0, [3]), cue(2, 16.0, [5])])
+    before = path.read_bytes()
+    world.hang = {"Cue number 1 shows here.", "Cue number 2 shows here."}
+    assert world.timing() == 1
+    assert path.read_bytes() == before
+
+
+def test_a_rewording_that_times_out_leaves_that_cue(world, monkeypatch):
+    path = world.scene("ch1-s001", [cue(1, 8.0, [3])])
+    world.seen = said(1, None)
+
+    def run(cmd, **kw):
+        if "--json-schema" in cmd:
+            raise subprocess.TimeoutExpired("claude", 1)
+        return world.run(cmd, **kw)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert world.timing() == 0
+    assert outcomes(path) == {"silent:1": "unresolved"}
+    assert doc(path)["timing"]["complete"] is False
+
+
+def test_finished_looks_are_reused_after_the_usage_limit(world):
+    path = world.scene("ch1-s001", [cue(1, 8.0, [3])])
+    world.seen = said(1, 10.0)
+    world.limit_on = ("Cue number 1 shows here.", 2)
+    assert world.timing() == 3
+    side = path.parent / "timing-looks.json"
+    assert len(json.loads(side.read_text(encoding="utf-8"))["looks"]) == 1
+    assert not list(path.parent.glob("*.tmp"))
+    world.limit_on = None
+    assert world.timing() == 0
+    assert len(world.looks) == 3 and outcomes(path) == {"silent:1": "moved"}
+
+
+# ---- what is sent ----
+def test_no_call_carries_the_api_key_or_the_admin_token(world, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "planted-key")
+    monkeypatch.setenv("FLEET_ADMIN_TOKEN", "planted-token")
+    world.scene("ch1-s001", [cue(1, 8.0, [3])])
+    world.seen = said(1, None)
+    world.rewords = [reword(8.0)]
+    assert world.timing() == 0
+    assert {k for k, _ in world.envs} == {"look", "reword"}
+    for _, env in world.envs:
+        assert env is not None and not {"ANTHROPIC_API_KEY", "FLEET_ADMIN_TOKEN"} & set(env)
+
+
+def test_a_rewording_that_holds_a_run_of_script_words_is_refused(world):
+    path = world.scene("ch1-s001", [cue(1, 8.0, [3])])
+    world.seen = said(1, None)
+    world.rewords = [reword(8.0, full=f"A lamp stands there. {LINE}")]
+    assert world.timing() == 0
+    assert entry(path, 1)["brief"] == "Cue number 1 shows here." and len(world.asked) == 3
+    assert "script" in world.asked[1]["note"]
+
+
+def test_script_sentences_are_dropped_from_the_looks_and_descriptions_sent(world):
+    world.scene("ch1-s001", [cue(1, 8.0, [3], brief="Ilse waits with a lamp.")])
+    bible = doc(world.data / "ch1" / "bible.json")
+    bible["entities"][0]["full"] = f"A courier in a red scarf. {LINE}"
+    write(world.data / "ch1" / "bible.json", bible)
+    described = world.data / "ch1-s001" / "describe" / "003-1.json"
+    write(described, {**doc(described), "text": f"Shot 3 holds a lamp. {LINE}"})
+    world.seen = {"Ilse waits with a lamp.": [[("short", None)]]}
+    world.rewords = [reword(8.0)]
+    assert world.timing() == 0
+    prompt = world.looks[0]["prompt"]
+    assert "red scarf" in prompt and LINE not in prompt
+    assert world.asked[0]["payload"]["shots"][0]["description"] == "Shot 3 holds a lamp."
+
+
+def test_a_persons_look_is_sent_for_a_listed_form_of_their_name(world):
+    world.scene("ch1-s001", [cue(1, 8.0, [3], brief="Quickfoot waits with a lamp."),
+                             cue(2, 16.0, [5], brief="A quickfooted shape passes by.")])  # fmt: skip
+    write(world.data / "ch1" / "names.json", {"chapter": "ch1", "speakers": [
+        {"speaker": "Ilse", "box": "Ilse", "forms": ["Quickfoot"], "shown_from": None}]})  # fmt: skip
+    assert world.timing() == 0
+    prompts = {x["brief"]: x["prompt"] for x in world.looks}
+    assert "Quickfoot, the courier with a red scarf" in prompts["Quickfoot waits with a lamp."]
+    assert "red scarf" not in prompts["A quickfooted shape passes by."]
+
+
+def test_a_rewording_whose_long_form_names_what_is_not_on_screen_yet_is_asked_again(world):
+    path = world.scene("ch1-s001", [cue(1, 8.0, [3])])
+    cart = "A cart rolls into view."
+    world.seen = said(1, None) | {cart: [[("short", 8.0), ("long", 11.0)]]}
+    world.rewords = [reword(8.0, cart, "A cart rolls into view slowly."), reword(8.0)]
+    assert world.timing() == 0
+    assert entry(path, 1)["brief"] == "A lamp stands by the door." and len(world.asked) == 2
+
+
+# ---- --scene ----
+def test_an_unknown_scene_is_named_and_exits_1(world, capsys):
+    world.scene("ch1-s001", [cue(1, 8.0, [3])])
+    assert world.timing("--scene", "ch1-s001", "--scene", "ch1-s009") == 1
+    assert "ch1-s009 timing: skipped, not in the chapter" in capsys.readouterr().out
+    assert world.looks
+
+
+def test_an_in_engine_scene_asked_for_is_a_printed_skip(world, capsys):
+    world.scene("ch1-s001", [cue(1, 8.0, [3])], kind="evt")
+    assert world.timing("--scene", "ch1-s001") == 0
+    assert "ch1-s001 timing: skipped, not a movie" in capsys.readouterr().out
