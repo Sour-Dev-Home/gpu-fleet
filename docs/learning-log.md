@@ -2342,8 +2342,12 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   such as "with" matched everyone. Looks now go only for a person the text names, by script name or the whole label, and
   with the name, without which the model cannot tell which look is whose.
 - **One answer the maintainer first disputed was right.** For one cue the maintainer said it was early; on the frames,
-  where the two looks' answer was consistent, the character is visible from the cut, and the maintainer confirmed it. A
+  where three looks gave the same answer, the character is visible from the cut, and the maintainer confirmed it. A
   by-ear verdict and a frame verdict can differ: check the frames before changing a cue.
+- **The built step on real footage** (a copy of two scenes as they were before any fix): scene 6, 6 cues in 2 min 37 s:
+  2 kept, 2 moved, 2 reworded. Scene 1, 28 cues: 7 kept, 11 moved, 7 reworded, 3 flagged `cue-early`. Of the 4 cues the
+  maintainer had heard as early in scene 1, it moved one, reworded one, flagged one, and kept the one the maintainer
+  later confirmed on the frames. A second run on scene 6 made no calls.
 - **Not done yet:** the second listen in the game. Until then the new times are only the model's reading of frames.
 - **What an independent review caught, with every test green:** a move also removed the notes about the cue's text; two
   looks that saw the same moment could disagree only because one time was pushed past speech; long shots got frames
