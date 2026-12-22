@@ -366,12 +366,14 @@ def facts(
     out["pass2"] = _sum(flags({s: written(s) for s in told}))
     if late := [s for s in told if untimed(s)]:
         held = [s for s in late if reviewed_as_is(s)]
-        only = "".join(f" --scene {s}" for s in late)
+        to_time = tuple(s for s in late if s not in held)
         note = f"Cue times not checked: {', '.join(late)}."
         if held:  # before the command, so that the note ends where the command does
             note += f" {', '.join(held)} has a saved review, which timing would make stale."
-        note += f" To check, run: fleet-pass2 timing --data <data> --chapter {chapter} --table <table>{only}"
-        out["pass2"] = replace(out["pass2"], note=note, to_time=tuple(s for s in late if s not in held))  # fmt: skip
+        if to_time:
+            only = "".join(f" --scene {s}" for s in to_time)
+            note += f" To check, run: fleet-pass2 timing --data <data> --chapter {chapter} --table <table>{only}"
+        out["pass2"] = replace(out["pass2"], note=note, to_time=to_time)
     blocked = seen_blocks(data, store, [s for s in scenes if s.chapter == chapter])  # ADR 0116
     cards = {s: _scene_card_for(data, s, store, blocked) for s in told}
     reviewed = _sum(flags({s: isinstance(c, dict) for s, c in cards.items()}))

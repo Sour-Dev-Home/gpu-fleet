@@ -544,6 +544,29 @@ def test_where_frames_are_further_apart_than_the_limit_one_step_still_agrees(wor
     assert outcomes(path) == {"silent:1": "moved"} and 10.4 <= entry(path, 1)["at"] <= 10.6
 
 
+def _agreement(own, later, seen):
+    """The limit for a cue in a first shot of `own` seconds, with three shots of `later` seconds after it."""
+    starts = [0.0, own, own + later, own + 2 * later]
+    pieces = [
+        timing.Piece(n, starts[n - 1], own if n == 1 else later, Path("x.mp4"), "s", 1)
+        for n in range(1, 5)
+    ]
+    sc = timing.Scene.__new__(timing.Scene)
+    sc.pieces = pieces
+    return sc.agreement([1], seen)
+
+
+def test_the_coarse_frames_of_the_next_shots_never_widen_the_limit():
+    # the next shots get a frame each 9 s: looks at 1.1 s and 9.2 s must not count as the same moment
+    assert _agreement(4.0, 15.0, [1.1, 9.2]) == pytest.approx(timing.AGREE, abs=1e-5)
+    assert _agreement(4.0, 15.0, [9.2, 18.2]) == pytest.approx(timing.AGREE, abs=1e-5)
+
+
+def test_neighbouring_frames_just_under_the_limit_apart_agree():
+    # 16 s of the cue's own shots is a step of 0.593 s; a frame's own length can push neighbours past 0.6 s
+    assert _agreement(16.0, 4.0, [1.0, 1.6]) >= 0.592 + timing.FRAME
+
+
 # ---- frame spacing ----
 def _planned(length):
     """Four shots of this length, the cue in the first: shot -> the times taken in it."""
@@ -619,6 +642,21 @@ def test_finished_looks_are_reused_after_the_usage_limit(world):
     world.limit_on = None
     assert world.timing() == 0
     assert len(world.looks) == 3 and outcomes(path) == {"silent:1": "moved"}
+
+
+def test_a_side_file_that_cannot_be_written_does_not_fail_the_scene(world, monkeypatch):
+    path = world.scene("ch1-s001", [cue(1, 8.0, [3])])
+    world.seen = said(1, 10.0)
+    real = timing._write_atomic
+
+    def write_atomic(p, d):
+        if p.name == timing.LOOKS_FILE:
+            raise PermissionError("held by another process")
+        real(p, d)
+
+    monkeypatch.setattr(timing, "_write_atomic", write_atomic)
+    assert world.timing() == 0
+    assert outcomes(path) == {"silent:1": "moved"}
 
 
 # ---- what is sent ----

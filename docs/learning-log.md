@@ -2354,3 +2354,6 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   seconds apart under a 0.6 s limit; one timeout threw away a whole scene's calls; the pipeline could make a saved review
   stale; and the docs said no game line is sent, although frames can show subtitles. Lesson: tests written by the author
   of a step check what the author thought of; the review asked what a failure, a rerun and a long shot do.
+- **What the second review caught in those fixes:** widening the limit for long shots also widened it for the coarse
+  frames of the next shots, so looks 8 s apart counted as agreeing and could start a rewording. Now only the cue's own
+  shots widen it. Lesson: review the fix round too; a fix is new code.

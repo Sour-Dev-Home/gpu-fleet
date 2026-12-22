@@ -27,8 +27,8 @@ runs after `run` and before review; the chapter pipeline runs it after the pass 
 2. **Only the brief sets the time**, since the mod reads the brief. Up to 0.3 s after `at`: the cue stays. Otherwise
    the new time is `cue_time(target)`, so never mid-line.
 3. **Two looks before a change.** Only a cue the first look would change gets a second, independent one. They agree when
-   the times seen, or the times they come out as after speech, are within the limit: 0.6 s, or one step of the frames
-   where the thing was seen if that is longer. The cue moves to the later resulting time. When they disagree it stays
+   the times seen, or the times they come out as after speech, are within the limit: 0.6 s, or, when both looks saw it
+   in the cue's own shots, one step of those frames if that is longer. The cue moves to the later resulting time. When they disagree it stays
    and is flagged.
 4. **Reword instead of move** when the new time is past the start of the shot after the cue's last one, less than 1 s
    before the next cue's new time, more than 5 s later, or something in the brief is never found. `reword-v1` (no tools)
@@ -69,8 +69,9 @@ filtered again (pass 2 checked it, and a reviewer may have changed it since).
   such step apart count as agreeing. The next shots are coarser still; a cue cannot move there, only be reworded.
 - A movie cue may now sit later than its shot's start, and its text may be shorter than the writer's.
 - A reader of `pass2.json` accepts the `timing` key; a hand draft never carries it.
-- The record stops a re-run from asking again, so a cue unresolved for any reason but a failed call stays unresolved
-  until something it was checked against changes. Kept looks are reused then too: delete `timing-looks.json` to look
+- A complete record stops a re-run from asking again, so an unresolved cue in it stays unresolved until something it was
+  checked against changes. In a scene whose record is not complete, a re-run asks again for the rewordings of its other
+  unresolved cues too, because only looks are kept. Kept looks are reused then too: delete `timing-looks.json` to look
   afresh. `--report` prints what it would do.
 - The calls and frames of a chapter are not yet measured for this command. The `::limits` readings show while the
   pipeline runs it, but its tokens are not in the Pass 2 row's count.

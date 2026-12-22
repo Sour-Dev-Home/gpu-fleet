@@ -8,6 +8,7 @@ Finished looks are kept in <scene>/timing-looks.json (derived text), so a run af
 
 Printed: scene and cue ids, outcomes, times and counts. Never a text, a name or an exception's message."""
 
+import contextlib
 import csv
 import dataclasses
 import hashlib
@@ -307,7 +308,9 @@ class Kept:
         with self.lock:
             self.looks[key] = [dataclasses.astuple(t) for t in things]
             if self.write:
-                _write_atomic(self.path, {"looks": self.looks})
+                # only a saving of calls: a file another process holds must not fail the scene
+                with contextlib.suppress(OSError):
+                    _write_atomic(self.path, {"looks": self.looks})
 
 
 @dataclasses.dataclass
@@ -353,13 +356,19 @@ class Scene:
         return things
 
     def agreement(self, shots: list[int], seen: list[float]) -> float:
-        """How far apart two looks' times may be: AGREE, or one step of the frames where the thing was seen."""
-        frames = plan(shots, self.pieces)
-        step = max(
-            (s for p, _, s in frames for t in seen if p.start - 1e-6 <= t < p.start + p.length),
-            default=0.0,
-        )
-        return (step + FRAME if step > AGREE else AGREE) + 1e-6
+        """How far apart two looks' times may be: AGREE, or one step of the frames where the thing was seen. Only a
+        cue's own shots widen it: the shots after them have few frames, seconds apart."""
+        steps = []
+        for t in seen:
+            hit = [
+                s
+                for p, _, s in plan(shots, self.pieces)
+                if p.shot in shots and p.start - 1e-6 <= t < p.start + p.length
+            ]
+            if not hit:
+                return AGREE + 1e-6
+            steps += hit
+        return max(AGREE, max(steps, default=0.0) + FRAME) + 1e-6
 
     def limit(self, e: dict) -> float:
         """The start of the shot after the cue's last one, else the scene's end."""

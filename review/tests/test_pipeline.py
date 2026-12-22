@@ -831,6 +831,8 @@ def test_a_movie_with_a_saved_review_is_never_timed_by_the_pipeline(data, store,
     got = disk(data, store)["pass2"]
     assert got.to_time == tuple(movies[1:])
     assert f"{movies[0]} has a saved review" in got.note
+    assert f"--scene {movies[0]}" not in got.note  # pasting the command must not make it stale
+    assert all(f"--scene {s}" in got.note for s in movies[1:])
     written(data, movies[0], kind="movie", again=True)  # written again: not the reviewed file
     assert movies[0] in disk(data, store)["pass2"].to_time
 
