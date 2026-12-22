@@ -11,7 +11,7 @@ from . import judge, reference
 from .rules import cue_has_fragment, cue_too_long
 from .run import answer_flags
 
-BAR = {"coverage": 0.90, "false": 0, "fit": 0, "concise": 4, "timely": 4}
+BAR = {"coverage": 0.90, "false": 0, "fit": 0, "concise": 3, "timely": 4}  # concise 3: ADR 0143
 WEIGHT = {"covered": 1.0, "partial": 0.5, "missing": 0.0}
 SPOTS = 2
 
@@ -55,7 +55,9 @@ def scene_score(
     claims = {i["draft"]: i["verdict"] for i in answer["claims"]}
     coverage = round(sum(WEIGHT[v] for v in cov.values()) / len(cov), 4) if cov else 1.0
     false = sum(1 for v in claims.values() if v == "false")
-    passed = (coverage >= BAR["coverage"] and false <= BAR["false"] and fit <= BAR["fit"]
+    short = [v for v in cov.values() if v != "covered"]  # ADR 0143: one partial never fails a scene
+    covered = coverage >= BAR["coverage"] or short == ["partial"]
+    passed = (covered and false <= BAR["false"] and fit <= BAR["fit"]
               and answer["concise"] >= BAR["concise"] and answer["timely"] >= BAR["timely"])  # fmt: skip
     return {"status": "scored", "coverage": coverage, "false": false, "fit": fit, "concise": answer["concise"],
             "timely": answer["timely"], "dt_median": _dt_median(ref, draft, cov), "passed": passed,

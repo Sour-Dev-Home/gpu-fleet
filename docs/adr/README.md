@@ -147,6 +147,7 @@ updated to point to it.
 | [0140](0140-a-job-worktree-gets-the-projects-git-ignored-inputs.md) | A profile's `seed_files` (git-ignored inputs such as the build file and the private patterns list) are copied into each job worktree before Claude starts; each must be git-ignored there, and a missing one fails the job before any tokens are spent; a seed in any of the job's commits fails it and stops its PR (`pr_stopped`) (amends 0117) | Accepted |
 | [0141](0141-a-refused-action-is-not-done-another-way.md) | The job preamble says a denied call's result must not be reached another way: take an approach that does not need it or stop for a decision; prompt version `agent-v3` (amends 0129) | Accepted |
 | [0142](0142-a-job-stopped-at-its-time-limit-pushes-its-commits.md) | A job stopped at its time limit pushes its existing commits to its branch, without a PR and without committing uncommitted edits (amends 0129) | Accepted |
+| [0143](0143-the-reference-bar-accepts-concise-3-and-one-partial.md) | The reference bar accepts concise 3 of 5 and one partly covered cue per scene; no false claims stays (amends 0134) | Accepted |
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
 Template: Status, Date, Context, Decision, Consequences, Trade-offs (a table: Chosen, Rejected, What we give up,
