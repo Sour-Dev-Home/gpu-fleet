@@ -2,6 +2,7 @@
 
 **Status:** Accepted (maintainer, 2026-12-20: "yes to all": six re-approved chapter 1 scenes, Sonnet as the judge,
 the starting bar); the bar is amended by [0143](0143-the-reference-bar-accepts-concise-3-and-one-partial.md)
+and the spot checks by [0144](0144-the-maintainers-spot-check-verdict-replaces-the-judges.md)
 **Date:** 2026-12-20
 **Amends:** [0106](0106-pass2-written-by-sonnet-through-claude-code.md) (what goes to Anthropic)
 

@@ -2324,3 +2324,7 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
 - **Numbers, all six scenes (reference v2, prompt v8):** coverage 0.93, 1.0, 1.0, 1.0, 0.875 and 0.98; concise 4, 3, 4, 4,
   4 and 4; timely 4 or 5. Five of six pass the new bar. s002 fails on one claim judged false, the same entry in both
   prompt versions. Six judge calls took about a minute.
+- **Failure of mine: reading a reason into a yes/no answer.** The maintainer answered "no" to that false claim, and I
+  reported it as "the claim is accurate". They meant "true, but irrelevant". The answer also changed nothing: the gate
+  kept the judge's verdict. A no now names the right verdict, and that verdict decides (ADR 0144). Lesson: when a
+  person's answer has more than two possible reasons, record the reason, not a yes or no.

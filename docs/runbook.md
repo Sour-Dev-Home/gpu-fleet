@@ -1660,9 +1660,11 @@ gate also fails when the reference has a newer version than the latest score run
    problem, concise at least 3 and timely at least 4 (ADR 0143).
 5. **You** run `fleet-pass2 reference spot --data D:/fleet-footage --chapter ch1`. It reads the draft folder the run
    scored, refuses a draft that changed since, prints scene text and asks y/n for each spot check, so never run it
-   through an agent.
-6. `fleet-pass2 reference gate --data D:/fleet-footage --chapter ch1` exits 0 when the latest run passed, every spot
-   check is answered and the judge agrees with you on at least 80%.
+   through an agent. After a no, type the right verdict (its first letter is enough): it replaces the judge's when the
+   gate adds up the scene (ADR 0144). Every claim judged false is asked, plus two random checks per scene. A no saved
+   without a verdict is asked again.
+6. `fleet-pass2 reference gate --data D:/fleet-footage --chapter ch1` exits 0 when the latest run passed with your
+   verdicts in place, every spot check is answered and the judge agrees with you on at least 80%.
 
 ### The local writer (`--writer local`)
 **Where:** the laptop, or `colab2` (copy the chapter's inputs to `/tmp` and delete them after, ADR 0039). **Never the

@@ -210,7 +210,7 @@ def test_the_cli_prints_a_line_per_scene_and_a_summary(tmp_path, monkeypatch, ca
     )
     assert cli.main(_cli_args(tmp_path)) == 0
     out = capsys.readouterr().out
-    assert "ch1-s001 scored coverage=1.0 false=0 fit=0 concise=5 timely=5 pass" in out
+    assert "ch1-s001 scored coverage=1.0 false=0 fit=0 concise=5 timely=5 unneeded=0 pass" in out
     assert "ch1-s002 missing" in out and "FAIL" in out
     assert "not passed; 2 spot checks to answer" in out
     assert "bridge" not in out
@@ -309,9 +309,124 @@ def test_gate_fails_when_the_judge_disagrees_with_the_maintainer_too_often(tmp_p
 
 
 def test_gate_passes_at_exactly_the_trust_level(tmp_path):
-    _run_file(tmp_path, "2026-12-21T010000Z", True, [{"agree": True}] * 4 + [{"agree": False}])
+    no = {**_spot("claims", "silent:1", agree=False, verdict="supported"), "correct": "unneeded"}
+    run = _run(claims={"silent:1": "supported"}, spot=[{"agree": True}] * 4 + [no])
+    _run_file(tmp_path, "2026-12-21T010000Z", True, **run)
     assert refscore.agreement(tmp_path, "ch1") == 0.8
     assert refscore.gate(tmp_path, "ch1") == (True, "passed")
+
+
+def _run(claims, spot, coverage=None, passed=True, **scene):
+    """The parts of a run file the gate re-scores: one scored scene's verdicts and numbers, and the spot checks."""
+    s = {"status": "scored", "fit": 0, "concise": 4, "timely": 5, "passed": passed,
+         "verdicts": {"coverage": coverage or {"silent:1": "covered"}, "claims": claims}, **scene}  # fmt: skip
+    return {"spot": spot, "scenes": {"ch1-s001": s}}
+
+
+def _no(kind, verdict, correct, sid="silent:1"):
+    return {**_spot(kind, sid, agree=False, verdict=verdict), "correct": correct}
+
+
+_YES = [{"agree": True}] * 9  # enough agreement that one no does not end the judge's trust
+
+
+# ADR 0144: the maintainer's verdict replaces the judge's
+def test_a_false_claim_the_maintainer_calls_unneeded_or_supported_no_longer_fails_the_scene(
+    tmp_path,
+):
+    for n, right in enumerate(("unneeded", "supported")):
+        spot = [*_YES, _no("claims", "false", right)]
+        run = _run({"silent:1": "false"}, spot, passed=False)
+        _run_file(tmp_path, f"2026-12-21T01000{n}Z", False, **run)
+        assert refscore.gate(tmp_path, "ch1") == (True, "passed")
+
+
+def test_a_supported_claim_the_maintainer_calls_false_fails_the_scene(tmp_path):
+    spot = [*_YES, _no("claims", "supported", "false")]
+    _run_file(tmp_path, "2026-12-21T010000Z", True, **_run({"silent:1": "supported"}, spot))
+    assert refscore.gate(tmp_path, "ch1") == (False, "latest run not passed")
+
+
+def test_a_covered_cue_the_maintainer_calls_missing_fails_the_scene(tmp_path):
+    spot = [*_YES, _no("coverage", "covered", "missing")]
+    _run_file(tmp_path, "2026-12-21T010000Z", True, **_run({"silent:1": "supported"}, spot))
+    assert refscore.gate(tmp_path, "ch1") == (False, "latest run not passed")
+
+
+def test_one_corrected_claim_does_not_excuse_another_failure(tmp_path):
+    spot = [*_YES, _no("claims", "false", "unneeded")]
+    two = {"silent:1": "false", "silent:2": "false"}
+    _run_file(tmp_path, "2026-12-21T010000Z", False, **_run(two, spot, passed=False))
+    assert not refscore.gate(tmp_path, "ch1")[0]
+    run = _run({"silent:1": "false"}, spot, passed=False, concise=2)
+    _run_file(tmp_path, "2026-12-21T020000Z", False, **run)
+    assert not refscore.gate(tmp_path, "ch1")[0]
+    run = _run({"silent:1": "false"}, spot, passed=False)
+    run["scenes"]["ch1-s002"] = {"status": "missing", "passed": False}
+    _run_file(tmp_path, "2026-12-21T030000Z", False, **run)
+    assert not refscore.gate(tmp_path, "ch1")[0]
+
+
+def test_a_no_without_the_right_verdict_is_an_unanswered_spot_check(tmp_path):
+    for n, no in enumerate(
+        (
+            _spot("claims", "silent:1", agree=False, verdict="supported"),  # saved before ADR 0144
+            _no("claims", "supported", "missing"),  # a coverage verdict on a claim
+            _no("claims", "supported", "supported"),  # a no that names the judge's own verdict
+        )
+    ):
+        run = _run({"silent:1": "supported"}, [*_YES, no])
+        _run_file(tmp_path, f"2026-12-21T01000{n}Z", True, **run)
+        assert refscore.gate(tmp_path, "ch1") == (False, "spot checks unanswered")
+
+
+def test_a_correction_keeps_the_judges_verdict_beside_it(tmp_path):
+    run = _run({"silent:1": "false"}, [_spot("claims", "silent:1", verdict="false")], passed=False)
+    _run_file(tmp_path, "2026-12-21T010000Z", False, **run)
+    refscore.answer_spot(tmp_path, "ch1", "2026-12-21T010000Z", 0, False, "unneeded")
+    doc = refscore.latest_run(tmp_path, "ch1")
+    assert doc["scenes"]["ch1-s001"]["verdicts"]["claims"] == {"silent:1": "false"}
+    assert doc["spot"][0]["verdict"] == "false" and doc["spot"][0]["correct"] == "unneeded"
+    refscore.answer_spot(tmp_path, "ch1", "2026-12-21T010000Z", 0, True)  # changed their mind
+    assert "correct" not in refscore.latest_run(tmp_path, "ch1")["spot"][0]
+
+
+def test_unneeded_claims_are_counted_and_do_not_fail_a_scene():
+    s = _score(_answer(["covered", "covered"], ["supported", "unneeded"]))
+    assert s["unneeded"] == 1 and s["passed"]
+
+
+def test_every_false_claim_becomes_a_spot_check_on_top_of_the_two_random_ones(tmp_path):
+    data, drafts = _setup(tmp_path, _GOOD)
+    judged = lambda *a, **k: _answer(["covered", "covered"], ["false", "false"])
+    for seed in range(5):
+        r = refscore.score_run(
+            data, "ch1", drafts, "t", 15.0, 0.3, judge_fn=judged, rng=random.Random(seed)
+        )
+        got = [(s["kind"], s["id"]) for s in r["spot"]]
+        assert len(got) == len(set(got)) == 4
+        assert {("claims", "silent:1"), ("claims", "silent:2")} <= set(got)
+
+
+def test_spot_asks_a_saved_no_again_and_reports_the_scene_with_the_answer(
+    tmp_path, monkeypatch, capsys
+):
+    data, drafts = _setup(tmp_path, _GOOD)
+    run = _run(
+        {"silent:1": "false"},
+        [*_YES, _spot("claims", "silent:1", agree=False, verdict="false")],
+        passed=False,
+    )
+    run["scenes"]["ch1-s001"] |= _scored(drafts)["scenes"]["ch1-s001"]
+    _run_file(data, "2026-12-21T010000Z", False, draft=str(drafts), **run)
+    answers, prompts = iter(["n", "f", "x", "u"]), []  # f is the judge's own verdict: asked again
+    monkeypatch.setattr("builtins.input", lambda p="": prompts.append(p) or next(answers))
+    assert cli.main(["reference", "spot", "--data", str(data), "--chapter", "ch1"]) == 0
+    out = capsys.readouterr().out
+    assert prompts[1:] == ["Right verdict? [supported/unneeded] "] * 3
+    assert refscore.latest_run(data, "ch1")["spot"][-1]["correct"] == "unneeded"
+    assert "ch1-s001 with your verdicts: false=0 unneeded=1 pass" in out
+    assert "reference gate: passed" in out
 
 
 def test_a_whole_chapter_run_is_refused_until_the_gate_passes(tmp_path, capsys):
@@ -346,12 +461,12 @@ def test_spot_asks_each_unanswered_spot_and_records_the_answer(tmp_path, monkeyp
     spots = [_spot("coverage", "silent:1"), _spot("claims", "silent:1", verdict="false"),
              _spot("coverage", "silent:2", agree=True)]  # fmt: skip
     _run_file(data, "2026-12-21T010000Z", True, spots, **_scored(drafts))
-    answers = iter(["y", "n"])
+    answers = iter(["y", "n", "supported"])
     prompts = []
     monkeypatch.setattr("builtins.input", lambda p="": prompts.append(p) or next(answers))
     rc = cli.main(["reference", "spot", "--data", str(data), "--chapter", "ch1"])
     out = capsys.readouterr().out
-    assert rc == 0 and len(prompts) == 2 and prompts[0] == "Agree with the judge? [y/n] "
+    assert rc == 0 and len(prompts) == 3 and prompts[0] == "Agree with the judge? [y/n] "
     assert "A woman crosses the bridge." in out and "covered" in out
     saved = json.loads((data / "ch1/scores/2026-12-21T010000Z.json").read_text())["spot"]
     assert [s["agree"] for s in saved] == [True, False, True]

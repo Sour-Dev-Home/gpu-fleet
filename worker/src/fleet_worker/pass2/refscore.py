@@ -14,6 +14,10 @@ from .run import answer_flags
 BAR = {"coverage": 0.90, "false": 0, "fit": 0, "concise": 3, "timely": 4}  # concise 3: ADR 0143
 WEIGHT = {"covered": 1.0, "partial": 0.5, "missing": 0.0}
 SPOTS = 2
+VERDICTS = {
+    "coverage": ("covered", "partial", "missing"),
+    "claims": ("supported", "unneeded", "false"),
+}
 
 
 def fit_problems(doc: dict, cps: float, margin: float) -> int:
@@ -41,10 +45,22 @@ def _dt_median(ref: dict, draft: dict, cov: dict) -> float | None:
     return round(statistics.median(d), 2) if d else None
 
 
+def _tally(cov: dict, claims: dict, fit: int, concise: int, timely: int) -> dict:
+    """What the verdicts add up to, and whether the scene meets the bar."""
+    coverage = round(sum(WEIGHT[v] for v in cov.values()) / len(cov), 4) if cov else 1.0
+    false = sum(1 for v in claims.values() if v == "false")
+    short = [v for v in cov.values() if v != "covered"]  # ADR 0143: one partial never fails a scene
+    covered = coverage >= BAR["coverage"] or short == ["partial"]
+    passed = (covered and false <= BAR["false"] and fit <= BAR["fit"]
+              and concise >= BAR["concise"] and timely >= BAR["timely"])  # fmt: skip
+    unneeded = sum(1 for v in claims.values() if v == "unneeded")  # reported, never a failure
+    return {"coverage": coverage, "false": false, "unneeded": unneeded, "passed": passed}
+
+
 def scene_score(
     ref: dict, draft: dict | None, answer: dict | None, cps: float, margin: float
 ) -> dict:
-    blank = {"coverage": None, "false": None, "concise": None, "timely": None, "dt_median": None,
+    blank = {"coverage": None, "false": None, "unneeded": None, "concise": None, "timely": None, "dt_median": None,
              "passed": False, "verdicts": {"coverage": {}, "claims": {}}}  # fmt: skip
     if draft is None:
         return {"status": "missing", "fit": 0, **blank}
@@ -53,15 +69,51 @@ def scene_score(
         return {"status": "unscored", "fit": fit, **blank}
     cov = {i["ref"]: i["verdict"] for i in answer["coverage"]}
     claims = {i["draft"]: i["verdict"] for i in answer["claims"]}
-    coverage = round(sum(WEIGHT[v] for v in cov.values()) / len(cov), 4) if cov else 1.0
-    false = sum(1 for v in claims.values() if v == "false")
-    short = [v for v in cov.values() if v != "covered"]  # ADR 0143: one partial never fails a scene
-    covered = coverage >= BAR["coverage"] or short == ["partial"]
-    passed = (covered and false <= BAR["false"] and fit <= BAR["fit"]
-              and answer["concise"] >= BAR["concise"] and answer["timely"] >= BAR["timely"])  # fmt: skip
-    return {"status": "scored", "coverage": coverage, "false": false, "fit": fit, "concise": answer["concise"],
-            "timely": answer["timely"], "dt_median": _dt_median(ref, draft, cov), "passed": passed,
+    return {"status": "scored", **_tally(cov, claims, fit, answer["concise"], answer["timely"]), "fit": fit,
+            "concise": answer["concise"], "timely": answer["timely"], "dt_median": _dt_median(ref, draft, cov),
             "verdicts": {"coverage": cov, "claims": claims}}  # fmt: skip
+
+
+def spot_open(s: dict) -> bool:
+    """ADR 0144: a spot check is answered by a yes, or by a no that names the right verdict."""
+    if s.get("agree") is True:
+        return False
+    right = s.get("correct")
+    return (
+        s.get("agree") is not False
+        or right not in VERDICTS.get(s.get("kind"), ())
+        or right == s.get("verdict")
+    )
+
+
+def corrected(run: dict) -> dict[str, dict]:
+    """ADR 0144: the scenes the maintainer corrected in the spot checks, tallied again with the maintainer's verdicts
+    in place of the judge's. The run file keeps both."""
+    out = {}
+    fixes = [s for s in run.get("spot", []) if s.get("agree") is False and not spot_open(s)]
+    for sid in sorted({s["scene"] for s in fixes}):
+        scene = run.get("scenes", {}).get(sid) or {}
+        if scene.get("status") != "scored":
+            continue
+        verdicts = {k: dict(scene["verdicts"][k]) for k in VERDICTS}
+        for s in fixes:
+            if s["scene"] == sid:
+                verdicts[s["kind"]][s["id"]] = s["correct"]
+        out[sid] = _tally(
+            verdicts["coverage"],
+            verdicts["claims"],
+            scene["fit"],
+            scene["concise"],
+            scene["timely"],
+        )
+    return out
+
+
+def run_passed(run: dict) -> bool:
+    fixed = corrected(run)
+    if not fixed:
+        return bool(run.get("passed"))
+    return all((fixed.get(sid) or s).get("passed") for sid, s in run["scenes"].items())
 
 
 def _read(path: Path) -> dict | None:
@@ -111,11 +163,11 @@ def gate(data: Path, chapter: str) -> tuple[bool, str]:
     current = reference.latest(data, chapter)
     if current is None or last.get("reference") != current:
         return False, "reference changed since the latest run"
-    if not last.get("passed"):
+    if not run_passed(last):
         return False, "latest run not passed"
     if last.get("judge", "judge-v1") != judge.VERSION:
         return False, "latest run scored by an older judge; score again"
-    if any(s.get("agree") is None for s in last.get("spot", [])):
+    if any(spot_open(s) for s in last.get("spot", [])):
         return False, "spot checks unanswered"
     a = agreement(data, chapter)
     if not last.get("spot") or a is None:
@@ -125,10 +177,15 @@ def gate(data: Path, chapter: str) -> tuple[bool, str]:
     return True, "passed"
 
 
-def answer_spot(data: Path, chapter: str, run_id: str, index: int, agree: bool) -> None:
+def answer_spot(data: Path, chapter: str, run_id: str, index: int, agree: bool,
+                correct: str | None = None) -> None:  # fmt: skip
     path = data / chapter / "scores" / f"{run_id}.json"
     doc = json.loads(path.read_text(encoding="utf-8"))
-    doc["spot"][index]["agree"] = agree
+    s = doc["spot"][index]
+    s["agree"] = agree
+    s.pop("correct", None)
+    if not agree:
+        s["correct"] = correct
     path.write_text(json.dumps(doc, indent=1), encoding="utf-8")
 
 
@@ -164,7 +221,10 @@ def score_run(data: Path, chapter: str, draft: Path, now: str, cps: float, margi
         pool = [
             (k, i, v) for k in ("coverage", "claims") for i, v in sorted(s["verdicts"][k].items())
         ]
-        for k, i, v in rng.sample(pool, min(SPOTS, len(pool))):
+        # ADR 0144: one false claim blocks a full run, so the maintainer sees every one, plus the random checks
+        false = [p for p in pool if p[2] == "false"]
+        rest = [p for p in pool if p[2] != "false"]
+        for k, i, v in false + rng.sample(rest, min(SPOTS, len(rest))):
             spot.append({"scene": sid, "kind": k, "id": i, "verdict": v, "agree": None})
     run_id = now.replace(":", "")
     out = {"run": run_id, "reference": version, "judge": judge.VERSION, "at": now,
