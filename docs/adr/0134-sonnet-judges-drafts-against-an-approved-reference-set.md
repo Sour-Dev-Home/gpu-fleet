@@ -1,7 +1,7 @@
 # 0134. Sonnet judges scene drafts against a maintainer-approved reference set
 
 **Status:** Accepted (maintainer, 2026-12-20: "yes to all": six re-approved chapter 1 scenes, Sonnet as the judge,
-the starting bar)
+the starting bar); the bar is amended by [0143](0143-the-reference-bar-accepts-concise-3-and-one-partial.md)
 **Date:** 2026-12-20
 **Amends:** [0106](0106-pass2-written-by-sonnet-through-claude-code.md) (what goes to Anthropic)
 

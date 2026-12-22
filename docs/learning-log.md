@@ -2315,3 +2315,12 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
 - **Failure of mine: proposing work that was already done.** Asked what would move the descriptions forward, I offered
   an answer key and an alignment step from stale memory notes; both existed. Caught before acting. Memory now says to
   check the repository and issues before proposing pipeline work.
+- **Failure: a prompt change made to fix noise.** One scene scored 3 of 5 on concision, so a new writer prompt (v9) asked
+  for shorter movie cues. That scene's median cue went from 8.5 words to 10 (the approved text has 5.5), and it scored 3
+  again. Then the old draft, the same file, was judged a second time and got 4. The score had moved by a point with
+  nothing changed. v9 was dropped unmerged, and the bar moved to 3 (ADR 0143). Two guesses at the cause were tested with
+  counts before building on them, and both were wrong: the pace of the cues (correlation near 0) and long character
+  labels (that scene has none). Lesson: judge the same draft twice before treating one score as a finding.
+- **Numbers, all six scenes (reference v2, prompt v8):** coverage 0.93, 1.0, 1.0, 1.0, 0.875 and 0.98; concise 4, 3, 4, 4,
+  4 and 4; timely 4 or 5. Five of six pass the new bar. s002 fails on one claim judged false, the same entry in both
+  prompt versions. Six judge calls took about a minute.

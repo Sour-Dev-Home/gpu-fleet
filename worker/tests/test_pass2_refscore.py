@@ -92,10 +92,21 @@ def test_a_partial_alone_weighs_half():
     assert s["coverage"] == 0.5
 
 
-def test_concise_and_timely_bars_are_four_inclusive():
-    ok = _answer(["covered", "covered"], ["supported", "supported"], concise=4, timely=4)
+def test_a_single_partial_passes_a_short_scene_but_a_missing_or_a_second_partial_does_not():
+    # ADR 0143: in a scene of four entries one partial is 87.5%, so the 90% bar asked for a perfect score
+    four = _doc("s", [f"Shot number {i} shows a door." for i in range(4)])
+    score = lambda cov: refscore.scene_score(four, four, _answer(cov, ["supported"] * 4), 15.0, 0.3)
+    one = score(["partial", "covered", "covered", "covered"])
+    assert one["coverage"] == 0.875 and one["passed"]
+    assert not score(["partial", "partial", "covered", "covered"])["passed"]
+    assert not score(["missing", "covered", "covered", "covered"])["passed"]
+    assert not score(["partial", "missing", "covered", "covered"])["passed"]
+
+
+def test_the_concise_bar_is_three_and_the_timely_bar_four_both_inclusive():
+    ok = _answer(["covered", "covered"], ["supported", "supported"], concise=3, timely=4)
     assert _score(ok)["passed"]
-    low_c = _answer(["covered", "covered"], ["supported", "supported"], concise=3, timely=5)
+    low_c = _answer(["covered", "covered"], ["supported", "supported"], concise=2, timely=5)
     low_t = _answer(["covered", "covered"], ["supported", "supported"], concise=5, timely=3)
     assert not _score(low_c)["passed"] and not _score(low_t)["passed"]
 

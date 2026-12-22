@@ -1656,6 +1656,8 @@ gate also fails when the reference has a newer version than the latest score run
 3. A draft run: `fleet-pass2 run ... --scene ch1-s001 ... --out <dir>` for the frozen scenes. Naming them with `--scene` is what
    lets the run draft scenes that are hand-made in `--data`; nothing under `--data` is written.
 4. `fleet-pass2 reference score --data D:/fleet-footage --chapter ch1 --draft <dir>` (one Sonnet judge call per scene).
+   A scene passes with coverage of at least 90% (or one partly covered cue and none missing), no false claim, no gap
+   problem, concise at least 3 and timely at least 4 (ADR 0143).
 5. **You** run `fleet-pass2 reference spot --data D:/fleet-footage --chapter ch1`. It reads the draft folder the run
    scored, refuses a draft that changed since, prints scene text and asks y/n for each spot check, so never run it
    through an agent.
