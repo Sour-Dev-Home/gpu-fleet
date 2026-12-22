@@ -83,5 +83,11 @@
   ["allow", "git commit -m \"$(cat <<'EOF'\nit's why\ngit stash pop is blocked\nEOF\n)\"", "Bash"],
   ["deny", "git commit -m \"$(cat <<'EOF'\nx\nEOF\n)\" && git stash", "Bash"],
   ["deny", "cat <<EOF\nit's\nEOF\ngit stash", "Bash"],
-  ["allow", "gh pr create --body-file - <<EOF\nit's\ngit stash pop\nEOF", "Bash"]
+  ["allow", "gh pr create --body-file - <<EOF\nit's\ngit stash pop\nEOF", "Bash"],
+  ["deny", "cat <<END-X\nx\nEND-X\ngit stash", "Bash"],
+  ["allow", "cat <<END.X\ngit stash\nEND.X", "Bash"],
+  ["deny", "cat <<END.X\nx\nEND.X\ngit stash", "Bash"],
+  ["allow", "cat <<-EOF\n\tgit stash pop\n\tEOF", "Bash"],
+  ["deny", "cat <<EOF > a\nEOFX\nEOF\ngit stash pop", "Bash"],
+  ["deny", "grep x <<<word\ngit stash", "Bash"]
 ]
