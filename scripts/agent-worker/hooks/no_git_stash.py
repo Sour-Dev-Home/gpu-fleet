@@ -21,7 +21,7 @@ PS_ASSIGN = re.compile(r"(?:\[[\w.]+\])*\$[\w:.]+\+?=(.*)", re.DOTALL)  # [strin
 PS_VARIABLE = re.compile(r"(?:\[[\w.]+\])*\$[\w:.]+")  # `$s` of `$s = x`
 REDIRECT = re.compile(r"(?:\d*|\*)[<>]|&>")
 HEREDOC = re.compile(
-    r"<<-?[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z_]\w*))"
+    r"<<-?[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z_][\w.-]*))"
 )  # the body is text, quoted tag or not (a `$(...)` in an unquoted body is not looked at); a letter, so not 1<<2
 
 
