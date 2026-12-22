@@ -2328,3 +2328,20 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   reported it as "the claim is accurate". They meant "true, but irrelevant". The answer also changed nothing: the gate
   kept the judge's verdict. A no now names the right verdict, and that verdict decides (ADR 0144). Lesson: when a
   person's answer has more than two possible reasons, record the reason, not a yes or no.
+
+## 2026-12-22: cues that speak before the picture (ADR 0145, Proposed)
+
+- **What was heard:** the maintainer played chapter 1 scene 1 in the game and judged 4 of the first 6 cues early. A cue
+  sat at the start of its first shot (ADR 0115), and what it named often appeared later in that shot or the next one.
+- **What was built:** `fleet-pass2 timing`. Sonnet says in which frame each thing first shows, code turns that into a
+  time, a second look confirms a change, and a cue that cannot wait is reworded and looked at again.
+- **Numbers, trial on all 69 chapter 1 movie cues:** 21 fine; 22 could simply move; 22 whose later time falls past their
+  shots, next to the following cue or more than 5 s away; 4 naming something never found. Of 22 moves looked at twice,
+  one pair differed by 3 s and one second look found nothing, so one look is not enough.
+- **Failure: the whole cast's looks were sent with a cue.** People were matched on any word of their label, and a word
+  such as "with" matched everyone. Looks now go only for a person the text names, by script name or the whole label, and
+  with the name, without which the model cannot tell which look is whose.
+- **One answer the maintainer first disputed was right.** For one cue the maintainer said it was early; on the frames,
+  where the two looks' answer was consistent, the character is visible from the cut, and the maintainer confirmed it. A
+  by-ear verdict and a frame verdict can differ: check the frames before changing a cue.
+- **Not done yet:** the second listen in the game. Until then the new times are only the model's reading of frames.

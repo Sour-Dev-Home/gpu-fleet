@@ -99,6 +99,7 @@ V2_MACHINE_KEYS = V2_DOC_KEYS - {"migrated_from", "snap_t"} | {
     "windows",  # a split scene's window count (ADR 0099)
     "based_on",  # a hand-made pass2.json: the draft's hash (ADR 0100); producer is "hand"
     "inputs_sha256",  # a hand-made pass2.json: the scene's inputs at Use (ADR 0102)
+    "timing",  # fleet-pass2 timing's record of the cues it checked (ADR 0145)
 }
 MIGRATE_HINT = "run `fleet-review migrate-drafts` to convert it"
 ENTRY_KEYS = {"event", "order", "label", "occurrence", "shots", "brief", "full", "at", "gap"}

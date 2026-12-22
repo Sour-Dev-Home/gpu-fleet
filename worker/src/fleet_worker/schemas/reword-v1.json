@@ -1,0 +1,11 @@
+{
+  "$comment": "reword-v1 answer (ADR 0145): one movie cue, its time from the slots sent",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["at", "brief", "full"],
+  "properties": {
+    "at": { "type": "number", "minimum": 0 },
+    "brief": { "type": "string", "minLength": 1, "maxLength": 800 },
+    "full": { "type": "string", "minLength": 1, "maxLength": 800 }
+  }
+}

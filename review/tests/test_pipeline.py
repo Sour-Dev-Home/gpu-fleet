@@ -21,7 +21,7 @@ from fleet_review.pipeline_state import Fact
 MARKER = "PLANTED-ADMIN-TOKEN-0123456789abcdefghijklmn"
 ENV = {"FLEET_BROKER_URL": "https://broker.test"}
 SCENE = [{"scene": "ch1-s001", "done": 0, "total": 3}, {"scene": "ch1-s002", "done": 0, "total": 2}]
-KINDS = ("--requeue", "fleet-enqueue", "wait", "fetch", "shots", "bible", "fleet-describe", "fleet-pass2", "export", "run")  # fmt: skip
+KINDS = ("--requeue", "fleet-enqueue", "wait", "fetch", "shots", "bible", "fleet-describe", "timing", "fleet-pass2", "export", "run")  # fmt: skip
 
 
 def hook(step, done, total, item=""):
@@ -765,6 +765,46 @@ def test_a_cast_changed_after_pass_2_reopens_it(data, store, monkeypatch):
         data, "ch1-s002", producer="hand"
     )  # the scene editor has its own flag for this (ADR 0102)
     assert done() == [0, 1, 0]
+
+
+def test_pass_2_times_the_cues_after_writing_and_before_review(tmp_path):  # ADR 0145
+    told = [{"scene": "ch1-s001", "done": 0, "total": 1}]
+    r, spawn = make(tmp_path, facts_at("pass2", pass2=Fact(0, 1, told)))
+    assert go(r, "pass2")["status"] != "failed"
+    assert [(k, a[a.index("fleet-pass2") + 1] if k != "export" else "") for k, a, _ in spawn.calls] == [
+        ("export", ""), ("fleet-pass2", "run"), ("timing", "timing")]  # fmt: skip
+    argv = spawn.calls[-1][1]
+    assert (
+        argv[argv.index("--chapter") + 1] == "ch1" and "--table" in argv and "--report" not in argv
+    )
+
+
+@pytest.mark.parametrize("rc", [1, 3])
+def test_a_timing_that_failed_does_not_fail_pass_2(tmp_path, rc):
+    class Timing(Spawn):
+        def __call__(self, argv, env, on_line, *, children):
+            super().__call__(argv, env, on_line, children=children)
+            return rc if "timing" in argv else 0
+
+    told = [{"scene": "ch1-s001", "done": 0, "total": 1}]
+    r, _ = make(tmp_path, facts_at("pass2", pass2=Fact(0, 1, told)), Timing())
+    go(r, "pass2")
+    assert r._saved("ch1")["pass2"]["status"] == "done"
+
+
+def test_pass_2_names_the_movies_whose_cue_times_were_not_checked(data, store):
+    note = lambda: disk(data, store)["pass2"].note
+    for s in SCENES:
+        written(data, s["scene"], kind=s["kind"])
+    movies = [s["scene"] for s in SCENES if s["kind"] == "movie"]
+    assert movies and note() == f"Cue times not checked: {', '.join(movies)}."
+    for s in movies:
+        written(data, s, kind="movie", timing={"version": "timing-v1", "cues": []})
+    assert note() is None
+    written(
+        data, movies[0], kind="movie", producer="hand"
+    )  # timing never changes a scene made by hand
+    assert note() is None
 
 
 def test_a_drafted_cast_waits_for_the_reviewer(data, store):

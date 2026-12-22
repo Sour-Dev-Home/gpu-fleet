@@ -347,7 +347,15 @@ def facts(
             return True
         return read_by[s] == pass2_inputs(data, chapter, s)
 
+    def untimed(s: str) -> bool:
+        """A movie scene pass 2 wrote whose cue times were never checked (ADR 0145). A hand-made one never is."""
+        doc = _doc(data / s / "pass2.json")
+        return (doc.get("kind") == "movie" and not pass2rules.is_hand(doc)
+                and not isinstance(doc.get("timing"), dict))  # fmt: skip
+
     out["pass2"] = _sum(flags({s: written(s) for s in told}))
+    if late := [s for s in told if untimed(s)]:
+        out["pass2"] = replace(out["pass2"], note=f"Cue times not checked: {', '.join(late)}.")
     blocked = seen_blocks(data, store, [s for s in scenes if s.chapter == chapter])  # ADR 0116
     cards = {s: _scene_card_for(data, s, store, blocked) for s in told}
     reviewed = _sum(flags({s: isinstance(c, dict) for s, c in cards.items()}))

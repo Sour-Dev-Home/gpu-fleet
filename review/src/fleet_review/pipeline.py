@@ -330,7 +330,11 @@ class ChapterRunner:
         argv = uv("worker", "fleet-pass2", "run", "--data", data, "--chapter", chapter, *table)
         told = [i["scene"] for i in facts["pass2"].items]
         write = Command(argv, left_out=functools.partial(_unwritten, told))
-        return [Phase("Preparing", [export]), Phase("Writing", [write], "hook")]
+        # ADR 0145: movie cues where what they name is on screen. Whatever happens the texts are ready for review; a
+        # movie with no record is named in the Pass 2 row (pipeline_state)
+        timing = Command(uv("worker", "fleet-pass2", "timing", "--data", data, "--chapter", chapter, *table), ok=(0, 1, 3))  # fmt: skip
+        return [Phase("Preparing", [export]), Phase("Writing", [write], "hook"),
+                Phase("Timing cues", [timing], "hook")]  # fmt: skip
 
     # ---- start and stop ----
     def start(self, chapter: str, step: str) -> None:

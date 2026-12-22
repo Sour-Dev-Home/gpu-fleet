@@ -625,6 +625,10 @@ named in the entry.
   reveal" stays a review judgement. Rejected: ducking the dialogue, dropping detail cues, a code rule for reveals.
   [0114](adr/0114-pass2-v7-movie-cues-are-full-sentences-and-a-cue-too-small-for-one-joins-its-neighbour.md),
   [0115](adr/0115-pass2-v8-movie-cues-at-their-shot-one-per-moment-setup-only-cards.md)
+- **When is a movie cue spoken? (Proposed)** Chosen: a step after pass 2 looks at the frames, the model names the frame
+  where each thing shows, code sets the time, a second look confirms a change, and a cue that cannot wait is reworded.
+  Give up: frame calls per cue, and a cue the first look wrongly keeps is not asked again. Rejected: shot starts only,
+  one look, moving however far it takes. [0145](adr/0145-a-movie-cue-is-timed-by-what-is-on-screen.md)
 - **Can a scene be made by hand?** Chosen: a scene editor starts from the model's draft (or blank) with live checks, a
   hand-made scene is never overwritten, and use records a hash of the scene's skeleton so the queue flags it when
   today's differs. Give up: model wording can anchor the maintainer's, a better model does not improve hand-made

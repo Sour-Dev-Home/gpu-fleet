@@ -1,0 +1,19 @@
+# visible-v1: in which frame each thing a movie cue names is first clearly on screen (ADR 0145)
+You check the timing of an audio description for blind players of a game. Below is one description of a moment in a
+cutscene. The folder holds frames of the cutscene around that moment, in order. A frame's name gives its number, its
+shot (a new shot number is a camera cut) and its time in seconds. Read EVERY frame file, one Read call per file:
+{files}
+
+DESCRIPTION, SHORT form: {brief}
+DESCRIPTION, long form: {full}
+{looks}
+List every separate thing the description says is seen: each person, each object, each action or change. For each give
+"form" ("short" if the short form names it, else "long"), "what" (a few words) and "frame": the number of the FIRST
+frame that clearly shows it. For an action, the first frame where a viewer can tell the action is happening. Use null
+if no frame shows it. Do not guess from the description: look at the frames. "Clearly" means a person watching once,
+without pausing, would notice it and know what it is: not a sliver at the edge, a blur, or something hidden by another
+object. A person counts only from the first frame where you can tell it is that person by the look given (or, with no
+look given, by what the description says of them), not merely that someone is there.
+
+The frames cover some time before and after what is described, so the first frame is often not the answer.
+Answer with only one JSON object: {"things": [{"form": "", "what": "", "frame": 0}]}
