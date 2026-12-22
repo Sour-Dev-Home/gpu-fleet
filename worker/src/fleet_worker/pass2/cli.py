@@ -414,7 +414,7 @@ def _spot(a, reference, refscore) -> int:
     if run is None:
         print("reference: no score run", file=sys.stderr)
         return 1
-    todo = [(i, s) for i, s in enumerate(run.get("spot", [])) if s.get("agree") is None]
+    todo = [(i, s) for i, s in enumerate(run.get("spot", [])) if refscore.spot_open(s)]
     draft = Path(run["draft"]) if isinstance(run.get("draft"), str) else None
     claims = sorted({s["scene"] for _, s in todo if s["kind"] == "claims"})
     if claims and draft is None:
@@ -443,8 +443,20 @@ def _spot(a, reference, refscore) -> int:
             print(f"  draft brief: {d.get('brief')}\n  draft full: {d.get('full')}")
         while (ans := input("Agree with the judge? [y/n] ").strip().lower()) not in ("y", "n"):
             pass
-        refscore.answer_spot(a.data, a.chapter, run["run"], i, ans == "y")
+        right = None
+        if ans == "n":  # ADR 0144: which verdict is right; its first letter is enough
+            others = [v for v in refscore.VERDICTS[s["kind"]] if v != s["verdict"]]
+            while right is None:
+                said = input(f"Right verdict? [{'/'.join(others)}] ").strip().lower()
+                right = next((v for v in others if said in (v, v[0])), None)
+        refscore.answer_spot(a.data, a.chapter, run["run"], i, ans == "y", right)
     print(f"reference: {len(todo)} spot checks answered")
+    for sid, s in refscore.corrected(refscore.latest_run(a.data, a.chapter)).items():
+        print(
+            f"{sid} with your verdicts: false={s['false']} unneeded={s['unneeded']} "
+            f"{'pass' if s['passed'] else 'FAIL'}"
+        )
+    print(f"reference gate: {refscore.gate(a.data, a.chapter)[1]}")
     return 0
 
 
@@ -475,7 +487,8 @@ def _reference(a) -> int:
             for sid, s in r["scenes"].items():
                 print(
                     f"{sid} {s['status']} coverage={s['coverage']} false={s['false']} fit={s['fit']} "
-                    f"concise={s['concise']} timely={s['timely']} {'pass' if s['passed'] else 'FAIL'}"
+                    f"concise={s['concise']} timely={s['timely']} unneeded={s['unneeded']} "
+                    f"{'pass' if s['passed'] else 'FAIL'}"
                 )
             print(
                 f"run {r['run']}: {'passed' if r['passed'] else 'not passed'}; "

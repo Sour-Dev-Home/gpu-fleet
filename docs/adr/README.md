@@ -148,6 +148,7 @@ updated to point to it.
 | [0141](0141-a-refused-action-is-not-done-another-way.md) | The job preamble says a denied call's result must not be reached another way: take an approach that does not need it or stop for a decision; prompt version `agent-v3` (amends 0129) | Accepted |
 | [0142](0142-a-job-stopped-at-its-time-limit-pushes-its-commits.md) | A job stopped at its time limit pushes its existing commits to its branch, without a PR and without committing uncommitted edits (amends 0129) | Accepted |
 | [0143](0143-the-reference-bar-accepts-concise-3-and-one-partial.md) | The reference bar accepts concise 3 of 5 and one partly covered cue per scene; no false claims stays (amends 0134) | Accepted |
+| [0144](0144-the-maintainers-spot-check-verdict-replaces-the-judges.md) | A spot check "no" names the right verdict, which replaces the judge's in the gate; every claim judged false is asked; unneeded claims are counted (amends 0134) | Accepted |
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
 Template: Status, Date, Context, Decision, Consequences, Trade-offs (a table: Chosen, Rejected, What we give up,
