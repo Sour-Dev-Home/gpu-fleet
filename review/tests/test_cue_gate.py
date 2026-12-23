@@ -256,6 +256,19 @@ def test_the_old_texts_stay_until_a_card_with_no_cue_was_compared(data, movie, c
     assert kept(data) == []
 
 
+def test_an_unsettled_movie_with_no_cue_left_is_not_told_to_run_the_check(
+    data, store, movie, capsys
+):
+    checked(data)
+    run_export(data)
+    movie[0] = no_cues()
+    store.add("ch1-s001", "border.end", "confirm", 1.0, based_on="another video")  # stale
+    capsys.readouterr()
+    run_export(data)
+    out = capsys.readouterr().out
+    assert "not compared" in out and "fleet-pass2 check" not in out
+
+
 def test_an_unsettled_movie_gets_no_check_command(data, store, movie):
     checked(data)
     store.add("ch1-s001", "border.end", "confirm", 1.0, based_on="another video")  # stale

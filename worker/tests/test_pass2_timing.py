@@ -843,6 +843,21 @@ def test_the_margin_checks_again_the_cut_it_was_pushed_over(world):
 
 
 @pytest.mark.parametrize(
+    ("cut", "line", "least"),
+    [(8.0004, (5.0, 7.0), 8.2004), (8.0, (8.12, 9.0004), 9.0004)],
+    ids=["after-a-cut", "after-a-line"],
+)
+def test_the_new_time_is_never_rounded_back_over_a_cuts_margin_or_into_a_line(cut, line, least):
+    pieces = [
+        timing.Piece(1, 0.0, cut, Path(), "x", 1),
+        timing.Piece(2, cut, 6.0, Path(), "x", 1),
+    ]
+    sc = timing.Scene(None, None, "s", {}, None, cut + 6.0, [line], [], pieces, set(), 0, None)
+    new = timing.margin(sc, {"id": "silent:1", "at": cut, "shots": [2]}, None)
+    assert least <= new < least + 0.0011
+
+
+@pytest.mark.parametrize(
     ("cut", "cues"),
     [
         (16.0, [cue(1, 8.0, [3, 4])]),  # more than 5 s later

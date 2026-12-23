@@ -13,6 +13,7 @@ import csv
 import dataclasses
 import hashlib
 import json
+import math
 import shutil
 import subprocess
 import tempfile
@@ -571,7 +572,10 @@ def margin(sc: Scene, e: dict, next_at: float | None) -> float | None:
                 or (next_at is not None and next_at - new < GAP)
             ):
                 return None
-    new = round(new, 3)
+    # to whole milliseconds, away from what it keeps clear of: a cut or a line's end before it, else a line's start or
+    # a cut after it
+    after = not early_in_shot(new) and line_at(new) is None
+    new = (math.ceil(new * 1000 - 1e-6) if after else math.floor(new * 1000 + 1e-6)) / 1000
     return new if next_at is None or new < next_at - 1e-6 else None
 
 

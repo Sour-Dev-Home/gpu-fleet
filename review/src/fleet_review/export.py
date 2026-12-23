@@ -365,7 +365,9 @@ def export(data: Path, store: Store) -> list[Path]:
             if _compared(data, name, card):
                 _keep_texts(data, name, card)
             else:
-                print(f"{name}: what its card dropped is not compared yet: run fleet-pass2 check")
+                # the check cannot see a scene whose borders are not settled
+                how = "settle its borders first" if name in unsettled else "run fleet-pass2 check"
+                print(f"{name}: what its card dropped is not compared yet: {how}")
     for name, v in views.items():  # before the outdated cards are removed
         if name not in good and v.borders.kind == "movie" and _EVENT.fullmatch(v.borders.event or ""):  # fmt: skip
             _keep_old_texts(data, name, data / v.borders.chapter / MOD / v.borders.event / "scene-card.json")  # fmt: skip

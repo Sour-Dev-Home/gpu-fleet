@@ -246,8 +246,12 @@ def _previous(path: Path) -> dict:
 
 
 def _old_texts(folder: Path, cues: list[dict]) -> list[dict] | None:
-    """The last exported card's texts, when the new short texts differ from them."""
+    """The last exported card's texts, when the new short texts differ from them. A damaged file counts as none."""
     old = _previous(folder / EXPORTED).get("cues")
+    if not isinstance(old, list) or not all(
+        isinstance(e, dict) and {"id", "at", "brief"} <= e.keys() for e in old
+    ):
+        return None
     if not old or [(e["id"], e["brief"]) for e in old] == [(e["id"], e["brief"]) for e in cues]:
         return None
     return old
@@ -265,18 +269,21 @@ def dropped(folder: Path, name: str, old: list[dict], cues: list[dict], run: Cal
     said = json.dumps([load_prompt(DROPPED), payload], ensure_ascii=False, sort_keys=True)
     key = hashlib.sha256(said.encode("utf-8")).hexdigest()
     kept = _previous(folder / LOST)
-    if kept.get("key") == key:
-        things = kept["things"]
-    else:
-        ids = {e["id"] for e in old}
+    ids = {e["id"] for e in old}
+
+    def sound(things: object) -> bool:
+        return isinstance(things, list) and all(
+            isinstance(t, dict) and t.get("old_id") in ids for t in things
+        )
+
+    things = kept.get("things")
+    if kept.get("key") != key or not sound(things):
         try:
             answer = claude_writer.ask(DROPPED, payload, run=run, timeout=DROPPED_TIMEOUT).answer
         except JobFailed:
             answer = None
         things = (answer or {}).get("lost")
-        if not isinstance(things, list) or not all(
-            isinstance(t, dict) and t.get("old_id") in ids for t in things
-        ):
+        if not sound(things):
             print(f"{name} dropped: not checked, run check again", flush=True)
             return False
         with contextlib.suppress(OSError):

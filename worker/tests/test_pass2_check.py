@@ -374,6 +374,23 @@ def test_a_changed_card_gets_one_call_for_what_it_dropped(world, capsys):
     assert len(world.dropped) == 1
 
 
+def test_a_damaged_file_of_old_texts_does_not_stop_the_check(world):
+    world.scene("ch1-s001", [cue(1, 8.5, [3])])
+    write(world.data / "ch1-s001" / "cue-exported.json", {"cues": [{"id": "silent:1", "at": 8.5}]})
+    assert world.check() == 0
+    assert verdicts(world) == {"silent:1": "pass"} and not world.dropped
+
+
+def test_a_damaged_kept_comparison_is_made_again(world):
+    world.scene("ch1-s001", [cue(1, 8.5, [3])])
+    exported(world, "ch1-s001", [("silent:1", "An old lamp stands there.")])
+    assert world.check() == 0
+    path = world.data / "ch1-s001" / "cue-dropped.json"
+    write(path, {"key": doc(path)["key"]})
+    assert world.check() == 0
+    assert len(world.dropped) == 2 and "dropped" not in result(world)
+
+
 @pytest.mark.parametrize("before", [None, "same"])
 def test_a_card_with_no_earlier_export_or_the_same_texts_gets_no_dropped_call(world, before):
     world.scene("ch1-s001", [cue(1, 8.5, [3])])
