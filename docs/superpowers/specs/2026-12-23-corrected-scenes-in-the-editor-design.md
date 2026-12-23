@@ -1,0 +1,77 @@
+# Corrected scenes in the review app: old drafts, the Save step, and splitting a cue
+
+**Date:** 2026-12-23 · **Status:** proposal, nothing here is built or approved
+**Touches:** [0100](../../adr/0100-scene-editor-and-hand-made-pass2.md),
+[0102](../../adr/0102-flag-a-stale-hand-made-pass2.md),
+[0145](../../adr/0145-a-movie-cue-is-timed-by-what-is-on-screen.md)
+
+## Why
+
+On 2026-12-22 four hand-made ch1 movie scenes were corrected (new times, some new wording, one cue split in two) by
+writing `pass2.json` directly, because no page can move or split a cue. That left three gaps. Each was read from the
+code and, where noted, measured on the real files (ids and counts only); none was reproduced in the running app.
+
+| # | Gap | Evidence |
+|---|---|---|
+| 1 | The scene editor still shows the draft from before the corrections and calls it "in use". **Use as the scene's pass 2** is off at first, but one edit and Save turns it on, and Use then puts the old texts and times back. | All four drafts differ from their `pass2.json` (28, 8, 5 and 17 entry times), yet the file's `based_on` still names the draft, which is all `in_use` looks at. `editor.use` checks that the draft is the one the page loaded, never that it is older than the file it replaces. Undo restores the file. |
+| 2 | After such a change the scene needs **Save** on its Pass 2 page, or the export drops its card. The queue does show the scene, but says "Pass 2 ran again after your review.", which is not what happened. The export only counts it in "N scene(s) not reviewed yet". | `pass2review.queue_items`; `export.scene_card` returns `NOT_REVIEWED` for both a scene never reviewed and one changed since its review |
+| 3 | A cue cannot be split on a page, and a scene split by hand cannot be made again from the editor. | `editor.hand_doc` refuses ids that are not the skeleton's. ch1-s001 has 33 entries where its file had 32 before. |
+
+## Proposal
+
+### 1. Use refuses an old draft
+
+A hand-made `pass2.json` records the draft it came from (`based_on`). When the file in place is hand-made and its bytes
+are not the ones the last Use wrote, someone changed it since, so Use would lose that change.
+
+- Use records the SHA-256 of the file it writes, in a small file beside the draft. Use compares it with the file in
+  place and answers 409 when they differ. A scene with no record counts as changed when its texts, times or ids differ
+  from the draft's. The page stops saying "in use" for a changed scene.
+- The editor then offers one action: **Start again from the scene's pass 2**, which makes a new draft from the file in
+  place and keeps the old one as `pass2-draft.old.json`. Today `draft_from_model` refuses a hand-made file; this lifts
+  that for this action only.
+
+### 2. Say that the scene changed since the review
+
+- Queue: "This scene changed after your review. Save it again to keep its card." It covers a pass 2 rerun and a direct
+  change alike, so the app does not have to know which happened. The card already opens the right page.
+- Export: one line per scene, `<scene>: changed since its review: save it on its Pass 2 page`, apart from the count of
+  scenes never reviewed. `effective_on` already returns whether a stale review exists.
+
+### 3. Split a cue
+
+**Split** on a movie cue in the scene editor makes a second cue after it.
+
+- The new cue has an empty text, the first one's importance, and a time the maintainer sets with the player ("at the
+  playhead"). It must fall between its neighbours; the page warns inside a spoken line and under 0.2 s after a cut
+  (ADR 0145).
+- Cues are numbered in time order (`silent:1`, `silent:2`, ...), so a split renumbers the later ones, as the claw's did.
+  The scene needs a new review anyway, because reviews are tied to the file's hash.
+- The draft marks the entries it added. `hand_doc` leaves them out and renumbers before it compares the skeleton, and
+  still refuses any other difference. Only cues can be added: never a card, a box or a recap.
+- To settle before building: whether `fleet-pass2 check` reuses its answers for renumbered cues, or asks again.
+- A changed cue goes through Save and `fleet-pass2 check` like any other. Merging two cues is out: clearing a cue and
+  rewriting its neighbour is not possible today either, and nobody has needed it.
+
+## Trade-offs
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Use refuses when the file changed since | Delete the drafts whenever a script writes `pass2.json` | One more file beside the draft | Pages can make every change scripts make now |
+| One sentence for every change since a review | A sentence per cause | The card does not say what changed | Reviewers ask what changed |
+| Split in the scene editor, by hand | Let `fleet-pass2 timing` split a cue | The model never proposes a split | Many cues in a chapter need one |
+| The maintainer sets the new cue's time | Work it out from the frames | A click per split, and the usual checks after | `timing` may touch hand-made scenes |
+
+## Order and size
+
+1. **Old drafts** first: it is the only one that can lose approved work. Small: one check, one action, tests.
+2. **The two messages**: very small, text and one condition.
+3. **Split**: the largest, and it needs a mockup first (`fleet-design`, step 4). One split has been needed in 72 cues,
+   so it can wait for chapter 2.
+
+Until 1 is built: do not edit ch1-s001, s003, s006 or s007 in the scene editor. Their Pass 2 pages are safe to use.
+
+## Questions for the maintainer
+
+1. Build 1 and 2 now, and leave 3 until chapter 2 shows how often a split is needed? (Recommended.)
+2. For 3: is the playhead enough to set a time, or should there be a number field too?
