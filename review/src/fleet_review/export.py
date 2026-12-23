@@ -11,7 +11,7 @@ from pathlib import Path
 from . import bible, choices, files, listen, pass2review, pass2rules
 from .leftovers import stretches
 from .sources import SourceError, load_card_draft, load_scenes
-from .state import card_state, scene_views
+from .state import card_state, confirmed, scene_views
 from .store import Store
 
 
@@ -160,10 +160,14 @@ CHECK = "cue-check.json"  # <scene>/: what that check found (fleet_worker.pass2.
 EXPORTED = "cue-exported.json"  # <scene>/: the last exported card's texts, for the check to say what a new one dropped
 
 
-def _cue_hash(e: dict) -> str:
-    """One cue as it was checked: its id, time and short text. The same in fleet_worker.pass2.cuecheck."""
-    said = json.dumps([e["id"], e["at"], e["brief"]], ensure_ascii=False)
+def _cue_hash(e: dict, shots: list[int]) -> str:
+    """One cue as it was checked: its id, time, short text and own shots. The same in fleet_worker.pass2.cuecheck."""
+    said = json.dumps([e["id"], e["at"], e["brief"], shots], ensure_ascii=False)
     return hashlib.sha256(said.encode("utf-8")).hexdigest()
+
+
+def _cues_hash(hashes: list[str]) -> str:
+    return hashlib.sha256(json.dumps(hashes).encode("utf-8")).hexdigest()
 
 
 def _footage_hash(folder: Path, start: float) -> str:
@@ -181,9 +185,14 @@ def _cues(card: dict) -> list[dict]:
     return [e for e in card["entries"] if e.get("type") in ("silent", "cue")]
 
 
+NOT_SETTLED = (
+    "borders not settled: confirm them on the chapter page"  # no check can run on such a scene
+)
+
+
 def unchecked(data: Path, chapter: str, scene: str, card: dict) -> str | None:
-    """Why this movie card may not go to the mod (ADR 0146): no check of exactly these cues on this footage, or a cue
-    that failed it and the maintainer has not accepted. None when it may."""
+    """Why this movie card may not go to the mod (ADR 0146): no check of exactly these cues and their shots on this
+    footage, or a cue that failed it and the maintainer has not accepted. None when it may."""
     cues = _cues(card)
     if not cues:
         return None
@@ -191,16 +200,26 @@ def unchecked(data: Path, chapter: str, scene: str, card: dict) -> str | None:
         got = json.loads((data / scene / CHECK).read_text(encoding="utf-8"))
         confirmed = json.loads((data / chapter / "borders.confirmed.json").read_text("utf-8"))
         start = next(s["start"] for s in confirmed["scenes"] if s["scene"] == scene)
-        hashes = [_cue_hash(e) for e in cues]
-        if got["cues_sha256"] != hashlib.sha256(
-            json.dumps(hashes).encode("utf-8")
-        ).hexdigest() or got["footage_sha256"] != _footage_hash(data / scene, start):
+        doc = json.loads((data / scene / "pass2.json").read_bytes())
+        shots = {e["id"]: e.get("shots") or [] for e in doc["entries"]}
+        hashes = [_cue_hash(e, shots.get(e["id"], [])) for e in cues]
+        if got["cues_sha256"] != _cues_hash(hashes) or got["footage_sha256"] != _footage_hash(
+            data / scene, start
+        ):
             return NOT_CHECKED
         verdicts = {r["sha256"]: r["verdict"] for r in got["cues"]}
         accepted = set(got.get("accepted", []))
         open_ = [(e["id"], verdicts.get(h)) for e, h in zip(cues, hashes, strict=True)
                  if verdicts.get(h) != "pass" and h not in accepted]  # fmt: skip
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        StopIteration,
+        RecursionError,
+    ):
         return NOT_CHECKED
     if failed := [i for i, verdict in open_ if verdict == "fail"]:
         return f"cue check failed: {', '.join(failed)}"
@@ -210,6 +229,25 @@ def unchecked(data: Path, chapter: str, scene: str, card: dict) -> str | None:
 def _keep_texts(data: Path, scene: str, card: dict) -> None:
     texts = [{k: e.get(k) for k in ("id", "at", "brief", "full")} for e in _cues(card)]
     _write_atomic(data / scene / EXPORTED, json.dumps({"cues": texts}, indent=1, ensure_ascii=False))  # fmt: skip
+
+
+def _read(path: Path) -> dict:
+    try:
+        got = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _compared(data: Path, scene: str, card: dict) -> bool:
+    """False: the check has yet to say what this card dropped, so the texts kept of the last one must stay. The check
+    records that as pending; a card with no cue needs no check to go out, so for one it must have looked."""
+    got = _read(data / scene / CHECK)
+    if got.get("dropped") == "pending":
+        return False
+    if _cues(card) or not _read(data / scene / EXPORTED).get("cues"):
+        return True
+    return got.get("cues_sha256") == _cues_hash([])
 
 
 def _keep_old_texts(data: Path, scene: str, path: Path) -> None:
@@ -225,9 +263,13 @@ def _keep_old_texts(data: Path, scene: str, path: Path) -> None:
 
 
 def mod_cards(
-    data: Path, cards: dict[str, dict | str], borders: dict[str, tuple[str, str, str]]
+    data: Path,
+    cards: dict[str, dict | str],
+    borders: dict[str, tuple[str, str, str]],
+    unsettled: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, tuple[Path, dict]], dict[str, str]]:
     """({scene: (its file for the mod, the card)}, {scene: why there is none}). `borders`: {scene: (chapter, event, kind)}, every chapter's.
+    `unsettled`: scenes whose borders are not confirmed, stale or in conflict (state.confirmed).
     Two scenes of one event would overwrite each other, so neither is written, even while only one has a card."""
     owners: dict[str, list[str]] = {}
     for scene, (_, event, _) in borders.items():
@@ -245,6 +287,8 @@ def mod_cards(
             )
         elif card["kind"] != kind:
             bad[scene] = f"its texts are for a {card['kind']} scene, the scene is {kind}"
+        elif card["kind"] == "movie" and scene in unsettled and _cues(card):
+            bad[scene] = NOT_SETTLED
         elif card["kind"] == "movie" and (why := unchecked(data, chapter, scene, card)):
             bad[scene] = why
         else:
@@ -311,13 +355,17 @@ def export(data: Path, store: Store) -> list[Path]:
             written.append(out)
         elif card != NOT_REVIEWED:
             print(f"{name}: scene card refused: {card}")
-    good, bad = mod_cards(data, cards, {n: (v.borders.chapter, v.borders.event, v.borders.kind) for n, v in views.items()})  # fmt: skip
+    unsettled = frozenset(n for n, v in views.items() if not confirmed(v))
+    good, bad = mod_cards(data, cards, {n: (v.borders.chapter, v.borders.event, v.borders.kind) for n, v in views.items()}, unsettled)  # fmt: skip
     for name, (out, card) in good.items():
         out.parent.mkdir(parents=True, exist_ok=True)
         _write_atomic(out, json.dumps(card, indent=1, ensure_ascii=False))
         written.append(out)
         if card["kind"] == "movie" and (data / name).is_dir():
-            _keep_texts(data, name, card)
+            if _compared(data, name, card):
+                _keep_texts(data, name, card)
+            else:
+                print(f"{name}: what its card dropped is not compared yet: run fleet-pass2 check")
     for name, v in views.items():  # before the outdated cards are removed
         if name not in good and v.borders.kind == "movie" and _EVENT.fullmatch(v.borders.event or ""):  # fmt: skip
             _keep_old_texts(data, name, data / v.borders.chapter / MOD / v.borders.event / "scene-card.json")  # fmt: skip

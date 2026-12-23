@@ -24,6 +24,12 @@ def card(**cue):
         {"id": "recap", "type": "recap", "seq": 3, "brief": "They left."}]}  # fmt: skip
 
 
+def own_shots(folder, shots):
+    """pass2.json as far as the gate reads it: each cue's own shots (the card has none)."""
+    entries = [{"id": "card"}, {"id": "silent:1", "shots": shots}, {"id": "recap"}]
+    (folder / "pass2.json").write_text(json.dumps({"entries": entries}), encoding="utf-8")
+
+
 def checked(data, verdict="pass", accepted=False, scene="ch1-s001", start=START, manifest=MANIFEST):
     """What fleet-pass2 check writes for CUE (the worker's test pins the same hashes)."""
     folder = data / scene
@@ -31,7 +37,8 @@ def checked(data, verdict="pass", accepted=False, scene="ch1-s001", start=START,
     (folder / "manifest.tsv").write_text(manifest, encoding="utf-8")
     rows = sorted(line.split("\t") for line in manifest.splitlines()[1:])
     footage = [f"{start:.3f}", [[int(r[0]), int(r[1]), r[2], r[3], r[5]] for r in rows]]
-    one = sha('["silent:1", 4.5, "A gate opens."]')
+    own_shots(folder, [1])
+    one = sha('["silent:1", 4.5, "A gate opens.", [1]]')
     (folder / "cue-check.json").write_text(json.dumps({
         "version": "cue-check-v1", "cues_sha256": sha(json.dumps([one])), "footage_sha256": sha(json.dumps(footage)),
         "cues": [{"id": "silent:1", "sha256": one, "verdict": verdict}],
@@ -89,9 +96,62 @@ def test_a_check_holds_only_for_the_footage_it_saw(tmp_path):
 
 
 def test_a_movie_card_with_no_cue_needs_no_check(tmp_path):
+    assert gate(tmp_path, no_cues()) is None
+
+
+def no_cues():
     bare = card()
     del bare["entries"][1]
-    assert gate(tmp_path, bare) is None
+    return bare
+
+
+def test_a_check_holds_only_for_the_shots_it_saw(tmp_path):
+    borders(tmp_path)
+    checked(tmp_path, "fail", accepted=True)
+    own_shots(tmp_path / "ch1-s001", [1, 2])
+    assert gate(tmp_path) == "cues not checked"
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "",
+        "not json",
+        '{"cues_sha256": ',
+        "[]",
+        "{}",
+        "no-rows",
+        "rows-null",
+        "row-without-verdict",
+        "row-missing",
+        "odd-verdict",
+        "accepted-number",
+        "deep",
+    ],
+)
+def test_a_corrupt_or_partial_check_file_holds_the_card(tmp_path, broken):
+    borders(tmp_path)
+    checked(tmp_path)
+    path = tmp_path / "ch1-s001" / "cue-check.json"
+    got = json.loads(path.read_text("utf-8"))
+    row = got["cues"][0]
+    change = {
+        "no-rows": {k: v for k, v in got.items() if k != "cues"},
+        "rows-null": got | {"cues": None},
+        "row-without-verdict": got | {"cues": [{"id": row["id"], "sha256": row["sha256"]}]},
+        "row-missing": got | {"cues": []},
+        "odd-verdict": got | {"cues": [row | {"verdict": "PASS"}]},
+        "accepted-number": got | {"accepted": 5},
+    }
+    deep = "[" * 100_000
+    path.write_text(json.dumps(change[broken]) if broken in change else deep if broken == "deep" else broken, "utf-8")  # fmt: skip
+    assert gate(tmp_path).startswith("cues not checked")
+
+
+def test_a_scene_whose_borders_are_not_settled_has_its_own_reason(tmp_path):
+    where = {"ch1-s001": ("ch1", EVENT, "movie")}
+    good, bad = export.mod_cards(tmp_path, {"ch1-s001": card()}, where, frozenset({"ch1-s001"}))
+    assert not good and bad["ch1-s001"].startswith("borders not settled")
 
 
 # ---- through the export ----
@@ -160,6 +220,48 @@ def test_its_texts_are_kept_too_when_the_scene_has_no_card_at_all(data, movie):
     run_export(data)
     assert not mod_file(data).exists()
     assert [e["brief"] for e in kept(data)] == ["A gate opens."]
+
+
+def result_file(data, **more):
+    path = data / "ch1-s001" / "cue-check.json"
+    path.write_text(json.dumps(json.loads(path.read_text("utf-8")) | more), encoding="utf-8")
+
+
+def test_a_pending_comparison_keeps_the_old_texts_and_does_not_hold_the_card(data, movie):
+    checked(data)
+    run_export(data)
+    movie[0] = card(full="A gate swings open.")
+    result_file(data, dropped="pending")
+    run_export(data)
+    assert mod_file(data).exists()
+    assert [e["full"] for e in kept(data)] == ["A gate opens."]
+    checked(data)  # the check made the comparison
+    run_export(data)
+    assert [e["full"] for e in kept(data)] == ["A gate swings open."]
+
+
+def test_the_old_texts_stay_until_a_card_with_no_cue_was_compared(data, movie, capsys):
+    checked(data)
+    run_export(data)
+    movie[0] = no_cues()
+    capsys.readouterr()
+    run_export(data)
+    assert mod_file(data).exists() and [e["brief"] for e in kept(data)] == ["A gate opens."]
+    assert "not compared" in capsys.readouterr().out
+    result_file(data, cues_sha256=sha("[]"), cues=[], dropped="pending")
+    run_export(data)
+    assert [e["brief"] for e in kept(data)] == ["A gate opens."]
+    result_file(data, dropped=None)
+    run_export(data)
+    assert kept(data) == []
+
+
+def test_an_unsettled_movie_gets_no_check_command(data, store, movie):
+    checked(data)
+    store.add("ch1-s001", "border.end", "confirm", 1.0, based_on="another video")  # stale
+    got = pipeline_state.facts(data, "ch1", store, Runner(data, env={}), lambda s: False)
+    note = got["export"].note
+    assert "ch1-s001: borders not settled" in note and "fleet-pass2 check" not in note
 
 
 def test_the_export_row_says_which_movies_need_the_check_and_how(data, store, movie):

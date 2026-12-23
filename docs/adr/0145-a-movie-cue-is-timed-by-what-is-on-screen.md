@@ -52,16 +52,21 @@ therefore ends at least 0.2 s after the cut that starts its shot (arithmetic onl
 `timing-v2`, so older records are decided again, with their kept looks). When a spoken line is within 0.05 s of that
 time: the latest time at least 0.1 s after the cut and 0.05 s before the line, else the first silence after the line when
 it is in the cue's shots and passes the 5 s and next-cue rules, else the cue stays and is flagged `cue-early`. A shot
-shorter than 0.3 s cannot hold a cue: the next of the cue's own shots that can, else the middle of the shot. A margin
-never takes a cue up to the next one. `after` and `silence_after` follow. A second run finds the same times.
+shorter than 0.3 s cannot hold a cue: the next of the cue's own shots that can, when that is within 5 s of the short
+shot's cut and at least 1 s before the next cue, else the middle of the shot. Going past a line can land just after a
+later cut, and going past that cut can land in a line, so both are repeated until neither applies, or the cue stays and
+is flagged. A margin never takes a cue up to the next one. `after` and `silence_after` follow. A second run finds the
+same times. After all moves, a cue whose frames 0.1 s before, at and 0.1 s after are not in one shot (the scene's start
+counts as a cut) is flagged `cue-early`, because the check of ADR 0146 fails it: the middle of a very short shot, or a
+line that ends just before a cut.
 7. **Failures.** A look refused twice or timed out, or a rewording call that fails, leaves only that cue: unchanged,
    flagged, the record not complete, so the next run asks again. A scene in which every look failed keeps its file. The
    usage limit stops with exit 3 and keeps finished scenes. Finished looks are kept in `<scene>/timing-looks.json`
    (derived text, in the data folder only), keyed by a hash of the prompt version, the cue's texts, the looks sent, its
    shots and their frames, and the look's number, so a run after a limit does not repeat them. At most 3 calls run at
    once. An id given to `--scene` that the chapter does not have exits 1.
-8. **In the pipeline** only movie scenes with no complete record and no saved review on their current `pass2.json` are
-   timed, each named with `--scene`; with none, no command runs. A failure does not block review: the Pass 2 row names
+8. **In the pipeline** only movie scenes with no complete record of the current version and no saved review on their
+   current `pass2.json` are timed, each named with `--scene`; with none, no command runs. A failure does not block review: the Pass 2 row names
    the unchecked scenes and gives the command.
 
 **What is sent** (subscription only, as ADR 0104 and 0106): frames of the cue's shots and the next 3, one cue's brief and
@@ -96,6 +101,7 @@ filtered again (pass 2 checked it, and a reviewer may have changed it since).
 | Reword past 5 s or past the next shot | Move however far it takes | The writer's text is changed by a second model call | Rewordings read worse than late cues |
 | One cue in, one cue out | Split a cue in two | A moment with two parts far apart keeps only one | The scene editor can take an added cue |
 | A fixed 0.2 s after a cut | Cues on the cut; or a margin measured per scene | Every cue on a cut pauses 0.2 s later than it could, and the margin can leave under 1 s before the next cue | The game's cut drift or the mod's stop delay changes |
+| Flag a time that crosses a cut after all moves | Move it again until it does not | The reviewer fixes these by hand | Many cues carry the flag for this reason |
 | Never touch a hand-made scene | Time it too | Its cues may be early | The maintainer wants it, and `--report` shows the need |
 | The pipeline goes on when timing fails | Fail the Pass 2 step | A scene can be reviewed untimed; only a note says so | Untimed scenes reach the game |
 

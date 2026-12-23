@@ -57,6 +57,9 @@ LEAST = 0.1  # the same when a line leaves no room for AFTER
 ROOM = 0.05  # the least time between a cue and the line after it
 BEFORE_END = 0.1  # a shot shorter than AFTER and this is too short to hold a cue
 SAME = 0.02  # a time this close before a cut is meant for the shot after it
+NEAR = (
+    0.1  # the check judges the frames this long before a cue, at it and after it: all in one shot
+)
 AHEAD = 3  # shots looked at after the cue's last one
 MAX_FRAMES = 36
 LATER = (
@@ -116,6 +119,18 @@ def shot_starts(pieces: list[Piece]) -> dict[int, float]:
     for p in pieces:
         out[p.shot] = min(p.start, out.get(p.shot, p.start))
     return out
+
+
+def shot_at(starts: dict[int, float], t: float) -> int:
+    """The shot on screen at t (the first one for a t before it)."""
+    begun = [n for n in starts if starts[n] <= t + 1e-6]
+    return max(begun, key=starts.get) if begun else min(starts, key=starts.get)
+
+
+def one_shot(starts: dict[int, float], at: float) -> bool:
+    """The frames NEAR before, at and after `at` are one shot's; the scene's start counts as a cut. `check` fails a
+    cue without it (ADR 0146), so `timing` flags one."""
+    return at - NEAR >= -1e-6 and len({shot_at(starts, t) for t in (at - NEAR, at, at + NEAR)}) == 1
 
 
 def _spaced(pieces: list[Piece], room: int) -> list[tuple[Piece, list[float], float]]:
@@ -518,28 +533,39 @@ def margin(sc: Scene, e: dict, next_at: float | None) -> float | None:
         """The start of the line that t is in, or less than ROOM before."""
         return min((a for a, b in sc.spans if a - ROOM + 1e-6 < t < b - 1e-6), default=None)
 
+    def early_in_shot(t: float) -> bool:
+        return t - starts[shot_of(t)] < AFTER - 1e-6
+
     n = shot_of(at)
     cut = starts[n]
     if at - cut >= AFTER - 1e-6:
         return at
     if not roomy(n):
-        n = next((m for m in sorted(e["shots"]) if m > n and roomy(m)), n)
+        # On to a later shot of its own, by the WAIT and the GAP. The WAIT is counted from this shot's cut, not from
+        # `at`, so that a cue already put in the middle gets the same answer again.
+        n = next((m for m in sorted(e["shots"]) if m > n and roomy(m) and starts[m] + AFTER - cut <= WAIT
+                  and (next_at is None or next_at - (starts[m] + AFTER) >= GAP)), n)  # fmt: skip
     if roomy(n):
         cut = starts[n]
         new = cut + AFTER
     else:
-        new = max(at, (cut + end_of(n)) / 2)  # no shot of its own is long enough: the middle
+        # the middle of the shot, and never so late that it counts as the next one's
+        new = max(at, min((cut + end_of(n)) / 2, end_of(n) - SAME - 0.001))
     if (line := line_at(new)) is not None:
         new = line - ROOM
         if new < cut + LEAST - 1e-6 or line_at(new) is not None:
             new = line
-            for _ in range(2 * len(sc.spans)):
-                if (line := line_at(new)) is None:
+            # past every line and every cut at once: getting past one can land on the other
+            for _ in range(2 * (len(sc.spans) + len(starts))):
+                if (line := line_at(new)) is not None:
+                    new = cue_time(line, sc.spans, sc.end)[0]  # the first silence after it
+                elif early_in_shot(new):
+                    new = starts[shot_of(new)] + AFTER
+                else:
                     break
-                new = cue_time(line, sc.spans, sc.end)[0]  # the first silence after it
-                new = max(new, starts[shot_of(new)] + AFTER)
             if (
                 line_at(new) is not None
+                or early_in_shot(new)
                 or new > sc.limit(e) - 1e-6
                 or new - at > WAIT
                 or (next_at is not None and next_at - new < GAP)
@@ -604,17 +630,18 @@ def time_cues(sc: Scene, doc: dict, report: bool) -> list[dict]:
 
 
 def _after_cut(sc: Scene, e: dict, row: dict, next_at: float | None) -> None:
-    """The margin, on whatever was decided for the cue (ADR 0145)."""
+    """The margin, on whatever was decided for the cue (ADR 0145); then flagged when the check would find its frames
+    in two shots."""
     new = margin(sc, e, next_at)
-    if new is None:
-        row["early"] = True
-        if row["outcome"] in ("keep", "moved"):
-            row["outcome"] = "unresolved"
-    elif new != e["at"]:
+    if new is not None and new != e["at"]:
         _retime(sc, e, new)
         row["to"] = e["at"]
         if row["outcome"] == "keep":
             row["outcome"] = "margin"
+    if new is None or not one_shot(shot_starts(sc.pieces), e["at"]):
+        row["early"] = True
+        if row["outcome"] in ("keep", "moved"):
+            row["outcome"] = "unresolved"
 
 
 def _decide(

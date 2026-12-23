@@ -2371,4 +2371,10 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   between runs on 1-2 cues, so a judged failure needs two calls. Flash cuts make shots of 0.03 to 0.3 s.
 - **What was built:** the margin in `fleet-pass2 timing`, and `fleet-pass2 check`, which the export requires for a movie
   card, plus a note of what a new wording dropped.
+- **What an independent review found in it** (11 points, each now with a test that failed first): an acceptance outlived
+  a re-cut of the footage; going past a line could cross a flash shot and leave the next cut unchecked, so a second run
+  moved the cue again; a jump out of a short shot moved a cue 8.2 s; a failed comparison call lost the texts it was to
+  compare with. Lesson: a rule applied once, then another, is not both rules holding. A seeded test over 4000 generated
+  cut and line layouts now asks for the same answer twice. A mutation that survived also showed a helper returning the
+  last shot for a time before the first cut.
 - **Not done yet:** neither has run on real footage in this form, and the margin has not been heard in the game.

@@ -4,6 +4,7 @@ subprocess.run; every name, look and text is invented. Scene times are seconds f
 
 import itertools
 import json
+import random
 import re
 import shutil
 import subprocess
@@ -831,6 +832,120 @@ def test_a_second_run_does_not_move_a_cue_again(world, line):
     write(path, bare)
     assert world.timing() == 0
     assert entry(path, 1) == first and outcomes(path) == {"silent:1": "keep"}
+
+
+def test_the_margin_checks_again_the_cut_it_was_pushed_over(world):
+    # after the line at 9.0 the margin of the flash shot's cut lands just past the next cut
+    world.line, world.starts = (8.12, 9.0), [0.0, 4.0, 8.0, 8.95, 9.1, 20.0, 24.0, 28.0]
+    path = world.scene("ch1-s001", [cue(1, 8.0, [3, 4, 5])])
+    assert world.timing() == 0
+    assert entry(path, 1)["at"] == pytest.approx(9.3) and not early(path)
+
+
+@pytest.mark.parametrize(
+    ("cut", "cues"),
+    [
+        (16.0, [cue(1, 8.0, [3, 4])]),  # more than 5 s later
+        (12.0, [cue(1, 8.0, [3, 4]), cue(2, 12.21, [4])]),  # less than 1 s before the next cue
+    ],
+    ids=["long-wait", "next-cue"],
+)
+def test_a_jump_from_a_short_shot_obeys_the_wait_and_the_gap(world, cut, cues):
+    world.starts = [0.0, 4.0, 8.0, 8.25, cut, 20.0, 24.0, 28.0]
+    for c in cues:
+        c["shots"] = [3, 5] if c["id"] == "silent:1" else [5]
+    path = world.scene("ch1-s001", cues)
+    assert world.timing() == 0
+    assert entry(path, 1)["at"] == pytest.approx(8.125)
+
+
+@pytest.mark.parametrize(
+    ("starts", "line", "at"),
+    [
+        ([0.0, 4.0, 8.0, 8.15, 16.0, 20.0, 24.0, 28.0], (5.0, 7.0), 8.0),  # the middle of 0.15 s
+        ([0.0, 4.0, 8.0, 9.05, 16.0, 20.0, 24.0, 28.0], (8.12, 9.0), 8.0),  # a line ends on a cut
+    ],
+    ids=["short-shot", "line-end-on-a-cut"],
+)
+def test_a_time_whose_frames_cross_a_cut_is_flagged(world, starts, line, at):
+    world.starts, world.line = starts, line
+    path = world.scene("ch1-s001", [cue(1, at, [3, 4] if line[0] > 8 else [3])])
+    assert world.timing() == 0
+    assert [r.split()[0] for r in early(path)] == ["silent:1"]
+    assert outcomes(path) == {"silent:1": "unresolved"} or entry(path, 1)["at"] != at
+
+
+def layout(rng):
+    """Cuts (flash shots too), lines near them and cues, on whole hundredths of a second."""
+    starts = [0]
+    for _ in range(rng.randint(3, 9)):
+        starts.append(starts[-1] + rng.choice([3, 10, 15, 22, 30, 95, 200, 400, 700]))
+    end = starts.pop()
+    lines, t = [], 0
+    while t < end:
+        t += rng.choice([1, 4, 30, 150, 400])
+        if rng.random() < 0.6:
+            t = min((c for c in starts if c >= t), default=t) + rng.choice([-5, 0, 3, 12, 17, 22])
+        length = rng.choice([8, 88, 200, 600])
+        if t >= 0 and (not lines or t >= lines[-1][1]):
+            lines.append((t, t + length))
+            t += length
+    cues, last = [], -100
+    for c in sorted(rng.sample(range(len(starts)), rng.randint(1, len(starts)))):
+        at = starts[c] + rng.choice([0, 2, 5, 12, 18, 20, 60])
+        if at < end and at - last >= 20 and not any(a <= at < b for a, b in lines):
+            own = [c + 1 + k for k in range(rng.randint(1, 4)) if c + 1 + k <= len(starts)]
+            cues.append({"id": f"silent:{len(cues)}", "at": at / 100, "shots": own})
+            last = at
+    pieces = [timing.Piece(n, a / 100, (z - a) / 100, Path(), "x", 1)
+              for n, (a, z) in enumerate(zip(starts, [*starts[1:], end], strict=True), 1)]  # fmt: skip
+    return pieces, [(a / 100, b / 100) for a, b in lines], end / 100, cues
+
+
+def rules_hold(sc, at):
+    starts = sorted(timing.shot_starts(sc.pieces).values())
+    cut = max(c for c in starts if c <= at + timing.SAME)
+    end = min((c for c in starts if c > cut), default=sc.end)
+    if at - cut >= timing.AFTER - 1e-6:
+        return True
+    if at - cut >= timing.LEAST - 1e-6 and any(
+        a - timing.ROOM - 1e-6 <= at < a and a - cut < timing.AFTER + timing.ROOM
+        for a, _ in sc.spans
+    ):
+        return True
+    return end - cut < timing.AFTER + timing.BEFORE_END and at >= (cut + end) / 2 - timing.SAME
+
+
+def test_the_margin_gives_the_same_answer_twice_over_many_layouts():
+    rng = random.Random(145)
+    for number in range(4000):
+        pieces, spans, end, cues = layout(rng)
+        sc = timing.Scene(None, None, "s", {}, None, end, spans, [], pieces, set(), 0, None)
+
+        def pass_over(entries, sc=sc):
+            next_at, early = None, {}
+            for e in reversed(entries):
+                row = {"id": e["id"], "outcome": "keep", "from": e["at"], "to": e["at"]}
+                timing._after_cut(sc, e, row, next_at)
+                early[e["id"]], next_at = bool(row.get("early")), e["at"]
+            return [e["at"] for e in entries], early
+
+        entries = [dict(e) for e in cues]
+        times, early = pass_over(entries)
+        again, still = pass_over(entries)
+        assert again == times and still == early, number
+        assert all(a < b for a, b in itertools.pairwise(times)), number
+        for e in entries:
+            assert not any(a + 1e-6 < e["at"] < b - 1e-6 for a, b in spans), (number, e["id"])
+            assert early[e["id"]] or rules_hold(sc, e["at"]), (number, e["id"])
+
+
+def test_the_review_app_knows_this_records_version():
+    state = Path(__file__).parents[2] / "review" / "src" / "fleet_review" / "pipeline_state.py"
+    if not state.is_file():
+        pytest.skip("the review package is not beside the worker")
+    found = re.search(r'^TIMING_VERSION = "([^"]+)"', state.read_text("utf-8"), re.MULTILINE)
+    assert found is not None and found.group(1) == timing.VERSION
 
 
 def test_a_record_from_before_the_margin_is_redone(world, capsys):

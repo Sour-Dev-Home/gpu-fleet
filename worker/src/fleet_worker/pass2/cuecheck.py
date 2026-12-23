@@ -26,12 +26,15 @@ from .rules import script_runs
 from .run import _write_atomic
 from .timing import (
     FAILED_LOOK,
+    NEAR,  # the frames judged: this long before the cue, at it, and after it
     Kept,
     Piece,
     _parallel,
     ask_frames,
     looks_for,
+    one_shot,
     pieces_of,
+    shot_at,
     shot_starts,
 )
 
@@ -43,7 +46,6 @@ ANSWERS = (
 )
 EXPORTED = "cue-exported.json"  # the texts of the last exported card, kept by the export
 LOST = "cue-dropped.json"  # derived text
-NEAR = 0.1  # the frames judged: this long before the cue, at it, and after it
 EARLIER = 17  # frames of what came before, at most
 DROPPED_TIMEOUT = 400
 
@@ -55,14 +57,20 @@ class Seen:
     before: bool | None  # partly: whether an earlier frame showed it
 
 
-def cue_hash(e: dict) -> str:
-    """One cue as it was checked: its id, time and short text. The same in fleet_review.export."""
-    said = json.dumps([e["id"], e["at"], e["brief"]], ensure_ascii=False)
+def cue_hash(e: dict, shots: list[int]) -> str:
+    """One cue as it was checked: its id, time, short text and own shots. The same in fleet_review.export."""
+    said = json.dumps([e["id"], e["at"], e["brief"], shots], ensure_ascii=False)
     return hashlib.sha256(said.encode("utf-8")).hexdigest()
 
 
-def cues_hash(cues: list[dict]) -> str:
-    return hashlib.sha256(json.dumps([cue_hash(e) for e in cues]).encode("utf-8")).hexdigest()
+def cues_hash(hashes: list[str]) -> str:
+    return hashlib.sha256(json.dumps(hashes).encode("utf-8")).hexdigest()
+
+
+def own_shots(folder: Path) -> dict[str, list[int]]:
+    """{entry: its shots} from pass2.json: the card does not carry them."""
+    doc = json.loads((folder / "pass2.json").read_bytes())
+    return {e["id"]: e.get("shots") or [] for e in doc["entries"]}
 
 
 def footage_hash(folder: Path, start: float) -> str:
@@ -120,26 +128,49 @@ class Cue:
     same_shot: bool
 
 
+def _spread(items: list, most: int) -> list:
+    """At most `most` of them, evenly."""
+    if len(items) <= most:
+        return items
+    return [items[round(i * (len(items) - 1) / (most - 1))] for i in range(most)]
+
+
+def _earlier(shots: list[int], pieces: list[Piece], until: float) -> list[float]:
+    """Times before `until` in these shots and no other: one in each first, then more spread over them, at most
+    EARLIER."""
+    spans = []
+    for n in sorted(shots):
+        mine = [p for p in pieces if p.shot == n]
+        a, b = min(p.start for p in mine), min(until, max(p.start + p.length for p in mine))
+        if a < b:
+            spans.append((a + min(0.12, (b - a) / 2), b))
+    first = _spread([a for a, _ in spans], EARLIER)
+    room = EARLIER - len(first)
+    more = []
+    if room:
+        step = max(0.5, sum(b - a for a, b in spans) / (room + 1))
+        for a, b in spans:
+            k = 1
+            while (t := a + step * k) < b - 1e-9:
+                more.append(t)
+                k += 1
+    return sorted([*first, *_spread(more, room)]) if room else first
+
+
 def _cue(e: dict, shots: list[int], pieces: list[Piece], looks: str) -> Cue:
     starts = shot_starts(pieces)
-
-    def shot_of(t: float) -> int:
-        return max(starts, key=lambda n: (starts[n] <= t + 1e-6, starts[n]))
 
     def piece_of(t: float) -> Piece:
         return max(pieces, key=lambda p: (p.start <= t + 1e-6, p.start))
 
     at = e["at"]
     now = [max(0.0, at - NEAR), at, at + NEAR]
-    # everything of the cue's own shots up to the pause: what showed there has already happened for the player
-    shots = [s for s in shots if s in starts] or [shot_of(at)]
-    first = min(starts[s] for s in [*shots, shot_of(at)])
-    last = at - 0.25
-    step = max(0.5, (last - first) / (EARLIER - 1))
-    early = [t for k in range(EARLIER) if (t := first + 0.12 + step * k) < last]
+    # the cue's own shots up to the pause: what showed there has already happened for the player
+    shots = [s for s in shots if s in starts] or [shot_at(starts, at)]
+    early = _earlier(shots, pieces, at - 0.25)
     frames = [(f"earlier_{k:02d}.jpg", t, piece_of(t)) for k, t in enumerate(early, 1)]
     frames += [(f"now_{n}.jpg", t, piece_of(t)) for n, t in zip("abc", now, strict=True)]
-    return Cue(str(e["brief"]), looks, frames, len({shot_of(t) for t in now}) == 1)
+    return Cue(str(e["brief"]), looks, frames, one_shot(starts, at))
 
 
 def _extract(cue: Cue, folder: Path) -> None:
@@ -214,12 +245,17 @@ def _previous(path: Path) -> dict:
     return got if isinstance(got, dict) else {}
 
 
-def dropped(folder: Path, name: str, cues: list[dict], run: Callable) -> None:
-    """What the last exported card's short texts said that no new short text says: written for the maintainer, never a
-    reason to hold a card back. A failed call is printed and nothing else."""
+def _old_texts(folder: Path, cues: list[dict]) -> list[dict] | None:
+    """The last exported card's texts, when the new short texts differ from them."""
     old = _previous(folder / EXPORTED).get("cues")
     if not old or [(e["id"], e["brief"]) for e in old] == [(e["id"], e["brief"]) for e in cues]:
-        return
+        return None
+    return old
+
+
+def dropped(folder: Path, name: str, old: list[dict], cues: list[dict], run: Callable) -> bool:
+    """What the last exported card's short texts (`old`) said that no new short text says: written for the maintainer,
+    never a reason to hold a card back. False: the call failed, which is printed."""
 
     def texts(rows: list[dict]) -> list[dict]:
         return [{"id": e["id"], "at": e["at"], "short": e["brief"], "long": e.get("full", "")}
@@ -241,13 +277,14 @@ def dropped(folder: Path, name: str, cues: list[dict], run: Callable) -> None:
         if not isinstance(things, list) or not all(
             isinstance(t, dict) and t.get("old_id") in ids for t in things
         ):
-            print(f"{name} dropped: not checked", flush=True)
-            return
+            print(f"{name} dropped: not checked, run check again", flush=True)
+            return False
         with contextlib.suppress(OSError):
             _write_atomic(folder / LOST, {"key": key, "things": things})
     which = " ".join(dict.fromkeys(t["old_id"] for t in things))
     important = sum(bool(t.get("important")) for t in things)
     print(f"{name} dropped: {len(things)} ({important} important) {which}".rstrip(), flush=True)
+    return True
 
 
 def check_scene(ch: Chapter, data: Path, s: dict, cfg: dict, run: Callable) -> bool:
@@ -258,10 +295,7 @@ def check_scene(ch: Chapter, data: Path, s: dict, cfg: dict, run: Callable) -> b
     if cues is None:
         print(f"{name} check: skipped, no scene card (run fleet-review export first)", flush=True)
         return False
-    shots = {
-        e["id"]: e.get("shots") or []
-        for e in json.loads((folder / "pass2.json").read_bytes())["entries"]
-    }
+    shots = own_shots(folder)
     n = int(cfg["script_run_words"])
     runs = script_runs([r["text"] for r in ch.rows if isinstance(r.get("text"), str)], n)
     footage = footage_hash(folder, start)
@@ -269,12 +303,18 @@ def check_scene(ch: Chapter, data: Path, s: dict, cfg: dict, run: Callable) -> b
     made = [_cue(e, shots.get(e["id"], []), pieces, looks_for(ch, str(e["brief"]), runs, n))
             for e in cues]  # fmt: skip
     found = judge_cues(made, Answers(folder / ANSWERS, write=True), run)
-    rows = [{"id": e["id"], "sha256": cue_hash(e), "verdict": verdict}
+    hashes = [cue_hash(e, shots.get(e["id"], [])) for e in cues]
+    rows = [{"id": e["id"], "sha256": h, "verdict": verdict}
             | ({"reason": reason} if reason else {})
-            for e, (verdict, reason) in zip(cues, found, strict=True)]  # fmt: skip
-    accepted = _previous(folder / RESULT).get("accepted", [])
-    _write_atomic(folder / RESULT, {"version": JUDGE, "cues_sha256": cues_hash(cues), "footage_sha256": footage,
-                                    "cues": rows, "accepted": accepted})  # fmt: skip
+            for e, h, (verdict, reason) in zip(cues, hashes, found, strict=True)]  # fmt: skip
+    # an acceptance was given on these frames: it goes with them
+    before = _previous(folder / RESULT)
+    accepted = before.get("accepted", []) if before.get("footage_sha256") == footage else []
+    result = {"version": JUDGE, "cues_sha256": cues_hash(hashes), "footage_sha256": footage,
+              "cues": rows, "accepted": accepted}  # fmt: skip
+    old = _old_texts(folder, cues)
+    # said before the comparison is tried, so that the export keeps the old texts whatever happens to it
+    _write_atomic(folder / RESULT, result | ({"dropped": "pending"} if old else {}))
     for r in rows:
         if r["verdict"] != "pass":
             why = f" {r['reason']}" if "reason" in r else ""
@@ -282,7 +322,8 @@ def check_scene(ch: Chapter, data: Path, s: dict, cfg: dict, run: Callable) -> b
             print(f"{name} {r['id']} {r['verdict']}{why}{mine}", flush=True)
     counts = " ".join(f"{k}={sum(r['verdict'] == k for r in rows)}" for k in ("pass", "fail", "unchecked"))  # fmt: skip
     print(f"{name} check: done {counts}", flush=True)
-    dropped(folder, name, cues, run)
+    if old and dropped(folder, name, old, cues, run):
+        _write_atomic(folder / RESULT, result)
     return all(r["verdict"] != "unchecked" for r in rows)
 
 
@@ -318,15 +359,32 @@ def check_chapter(ch: Chapter, data: Path, cfg: dict, only: list[str], *, run: C
     return 1 if failed else 0
 
 
+def _footage_now(data: Path, scene: str) -> str | None:
+    """The footage hash as it is now; None when the scene's border is not confirmed or it cannot be read."""
+    try:
+        for path in sorted(data.glob("*/borders.confirmed.json")):
+            for s in json.loads(path.read_text(encoding="utf-8"))["scenes"]:
+                if s["scene"] == scene:
+                    return footage_hash(data / scene, s["start"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return None
+
+
 def accept(data: Path, what: str) -> int:
-    """SCENE:CUE. The maintainer's word on a failed cue, for that id, time and text only (as ADR 0144)."""
+    """SCENE:CUE. The maintainer's word on a failed cue, for that id, time, text and shots on that footage only (as
+    ADR 0144)."""
     scene, _, cue_id = what.partition(":")
     folder = data / scene
     result = _previous(folder / RESULT)
     row = next((r for r in result.get("cues", []) if r["id"] == cue_id), None)
     now = next((e for e in card_cues(folder) or [] if e["id"] == cue_id), None)
-    if row is None or row["verdict"] != "fail" or now is None or cue_hash(now) != row["sha256"]:
+    if (row is None or row["verdict"] != "fail" or now is None
+            or cue_hash(now, own_shots(folder).get(cue_id, [])) != row["sha256"]):  # fmt: skip
         print(f"{scene} {cue_id}: not accepted: only a cue that failed its check, unchanged since, can be")  # fmt: skip
+        return 1
+    if result.get("footage_sha256") != _footage_now(data, scene):
+        print(f"{scene} {cue_id}: not accepted: the footage or the scene's start is not what was checked, check again")  # fmt: skip
         return 1
     result["accepted"] = sorted({*result.get("accepted", []), row["sha256"]})
     _write_atomic(folder / RESULT, result)

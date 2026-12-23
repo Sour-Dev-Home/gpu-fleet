@@ -634,7 +634,8 @@ named in the entry.
   after our cut times; give up that 0.2 s. [0145](adr/0145-a-movie-cue-is-timed-by-what-is-on-screen.md)
 - **What must hold before a movie card reaches the mod? (Proposed)** Chosen: a check of the card as exported: the frames
   around each cue in one shot, Sonnet finding what the short text names, a second call before a failure, and the
-  maintainer may accept a failed cue. Give up: a second command and a second export, and no card until it has run.
+  maintainer may accept a failed cue (for that cue on that footage only). Give up: a second command and a second
+  export, and no card until it has run.
   Rejected: warn and export anyway, checking inside the timing step (it never sees edits or hand-made cues).
   [0146](adr/0146-a-movie-card-reaches-the-mod-once-its-cues-passed-a-check.md)
 - **Can a scene be made by hand?** Chosen: a scene editor starts from the model's draft (or blank) with live checks, a

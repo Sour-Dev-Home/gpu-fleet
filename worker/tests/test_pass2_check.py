@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from fleet_worker.pass2 import cli, cuecheck
+from fleet_worker.pass2 import cli, cuecheck, timing
 from pass2_fixtures import write
 from test_pass2_timing import World, clip, cue, doc  # noqa: F401 (clip is a fixture)
 
@@ -178,7 +178,9 @@ def test_the_cards_texts_and_times_are_judged_in_a_hand_made_scene_too(world):
     before = (world.data / "ch1-s001" / "pass2.json").read_bytes()
     assert world.check() == 0
     assert [c["brief"] for c in world.calls] == ["Edited on the page."]
-    assert result(world)["cues"][0]["sha256"] == sha('["silent:1", 9.0, "Edited on the page."]')
+    assert result(world)["cues"][0]["sha256"] == sha(
+        '["silent:1", 9.0, "Edited on the page.", [3]]'
+    )
     assert (world.data / "ch1-s001" / "pass2.json").read_bytes() == before
 
 
@@ -187,7 +189,8 @@ def test_the_result_holds_hashes_of_the_cues_and_footage_and_no_text(world):
     world.judged = {brief(1): [[("no", None)]]}
     assert world.check() == 0
     got = result(world)
-    one, two = sha(f'["silent:1", 8.5, "{brief(1)}"]'), sha(f'["silent:2", 16.5, "{brief(2)}"]')
+    one = sha(f'["silent:1", 8.5, "{brief(1)}", [3]]')  # the cue's own shots too
+    two = sha(f'["silent:2", 16.5, "{brief(2)}", [5]]')
     assert [r["sha256"] for r in got["cues"]] == [one, two]
     assert got["cues_sha256"] == sha(json.dumps([one, two]))
     assert got["footage_sha256"] == cuecheck.footage_hash(world.data / "ch1-s001", 100.0)
@@ -288,10 +291,43 @@ def test_a_failed_cue_can_be_accepted_and_the_acceptance_outlasts_a_rerun(world)
     world.judged = {brief(1): [[("no", None)]]}
     assert world.check() == 0
     assert world.accept("ch1-s001:silent:1") == 0
-    one = sha(f'["silent:1", 8.5, "{brief(1)}"]')
+    one = sha(f'["silent:1", 8.5, "{brief(1)}", [3]]')
     assert result(world)["accepted"] == [one] and verdicts(world) == {"silent:1": "fail"}
     assert world.check() == 0
     assert result(world)["accepted"] == [one]
+
+
+def other_footage(world, how):
+    """The scene cut again, or its start moved, after the cue was checked."""
+    if how == "piece":
+        path = world.data / "ch1-s001" / "manifest.tsv"
+        path.write_text(path.read_text("utf-8").replace(f"{3:064x}", "f" * 64), "utf-8")
+    else:
+        path = world.data / "ch1" / "borders.confirmed.json"
+        got = doc(path)
+        got["scenes"][0]["start"] += 0.01
+        write(path, got)
+
+
+@pytest.mark.parametrize("how", ["piece", "start"])
+def test_an_acceptance_does_not_outlast_the_footage_it_was_given_on(world, how):
+    world.scene("ch1-s001", [cue(1, 8.5, [3])])
+    world.judged = {brief(1): [[("no", None)]]}
+    assert world.check() == 0 and world.accept("ch1-s001:silent:1") == 0
+    other_footage(world, how)
+    assert world.check() == 0
+    assert result(world)["accepted"] == [] and verdicts(world) == {"silent:1": "fail"}
+
+
+@pytest.mark.parametrize("how", ["piece", "start"])
+def test_a_cue_cannot_be_accepted_once_the_footage_changed(world, how, capsys):
+    world.scene("ch1-s001", [cue(1, 8.5, [3])])
+    world.judged = {brief(1): [[("no", None)]]}
+    assert world.check() == 0
+    other_footage(world, how)
+    assert world.accept("ch1-s001:silent:1") == 1
+    assert result(world)["accepted"] == []
+    assert "footage" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("why", ["passed", "changed", "unknown", "unchecked"])
@@ -360,3 +396,51 @@ def test_the_usage_limit_on_the_dropped_call_exits_3(world):
     exported(world, "ch1-s001", [("silent:1", "An old lamp stands there.")])
     world.limit_on = "dropped"
     assert world.check() == 3
+
+
+@pytest.mark.parametrize("fault", ["failed", "limit"])
+def test_a_comparison_that_was_not_made_is_recorded_and_made_later_without_judging_again(
+    world, fault
+):
+    world.scene("ch1-s001", [cue(1, 8.5, [3])])
+    exported(world, "ch1-s001", [("silent:1", "An old lamp stands there.")])
+    world.dropped_fails, world.limit_on = fault == "failed", "dropped" if fault == "limit" else None
+    assert world.check() == (3 if fault == "limit" else 0)
+    assert result(world)["dropped"] == "pending" and verdicts(world) == {"silent:1": "pass"}
+    world.dropped_fails, world.limit_on = False, None
+    assert world.check() == 0
+    assert "dropped" not in result(world)
+    assert len(world.dropped) == 2 and len(world.calls) == 1
+
+
+def test_a_card_whose_movie_cues_were_all_removed_is_compared_too(world):
+    world.scene("ch1-s001", [])
+    exported(world, "ch1-s001", [("silent:1", "An old lamp stands there.")])
+    assert world.check() == 0
+    (payload,) = world.dropped
+    assert payload["new"] == [] and not world.calls
+    assert result(world)["cues"] == [] and "dropped" not in result(world)
+
+
+# ---- the frames judged ----
+def judged_frames(world, at, shots, starts):
+    world.starts = starts
+    world.scene("ch1-s001", [cue(1, at, shots)])
+    pieces = timing.pieces_of(world.data, "ch1-s001", 100.0)
+    made = cuecheck._cue(cue(1, at, shots), shots, pieces, "")
+    return [(p.shot, t) for name, t, p in made.frames if name.startswith("earlier_")]
+
+
+def test_each_of_the_cues_own_shots_gives_an_earlier_frame_and_no_other_shot_does(world):
+    starts = [0.0, 3.8, 3.95, 9.0, 14.0, 20.0, 24.0, 28.0]  # shot 2 lasts 0.15 s
+    got = judged_frames(world, 15.0, [1, 2, 3, 5], starts)  # shot 4 is between, not the cue's
+    assert {shot for shot, _ in got} == {1, 2, 3, 5}
+    assert len(got) <= 17 and [t for _, t in got] == sorted(t for _, t in got)
+    assert len(got) >= 14 and all(t < 14.75 for _, t in got)
+
+
+def test_a_cue_at_under_a_tenth_of_a_second_crosses_the_scenes_start(world):
+    world.scene("ch1-s001", [cue(1, 0.05, [1])])
+    assert world.check() == 0
+    assert verdicts(world) == {"silent:1": "fail"} and not world.calls
+    assert result(world)["cues"][0]["reason"] == "cut"

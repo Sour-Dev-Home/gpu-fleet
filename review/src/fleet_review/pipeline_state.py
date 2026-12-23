@@ -23,6 +23,7 @@ VIDEOS = (".mp4", ".mkv")
 CLAUDE_MODEL = "sonnet"  # fleet_worker.pass2.claude_writer.MODEL: the model column of a Claude-written pass 2 row
 ROUNDING = 0.001  # fleet_segment.shots.ROUNDING
 DESCRIBE_VERSION = "describe-v1"  # fleet_worker.describe.VERSION; this package cannot import it
+TIMING_VERSION = "timing-v2"  # fleet_worker.pass2.timing.VERSION; a worker test pins them together
 
 
 @dataclass(frozen=True)
@@ -353,7 +354,8 @@ def facts(
         doc = _doc(data / s / "pass2.json")
         record = doc.get("timing")
         return (doc.get("kind") == "movie" and not pass2rules.is_hand(doc)
-                and (not isinstance(record, dict) or record.get("complete") is False))  # fmt: skip
+                and (not isinstance(record, dict) or record.get("version") != TIMING_VERSION
+                     or record.get("complete") is False))  # fmt: skip
 
     def reviewed_as_is(s: str) -> bool:
         """Work saved on this very pass2.json, an undone one too: timing changes the file and would make it stale."""
@@ -382,7 +384,8 @@ def facts(
     held = [s for s in told if s in blocked]
     out["review"] = Fact(reviewed.done, reviewed.total, reviewed.items, url=url,
                          note=f"On-screen answers still open in {', '.join(held)}." if held else None)  # fmt: skip
-    good, bad = mod_cards(data, cards, {s: (v.borders.chapter, v.borders.event, v.borders.kind) for s, v in views.items()})  # fmt: skip
+    unsettled = frozenset(s for s, v in views.items() if not confirmed(v))
+    good, bad = mod_cards(data, cards, {s: (v.borders.chapter, v.borders.event, v.borders.kind) for s, v in views.items()}, unsettled)  # fmt: skip
     same = {
         s: s in good and _doc(data / s / "scene-card.json") == c and _doc(good[s][0]) == good[s][1]
         for s, c in cards.items()

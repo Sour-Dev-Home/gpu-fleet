@@ -811,7 +811,10 @@ def test_pass_2_names_the_movies_whose_cue_times_were_not_checked(data, store):
     command = "fleet-pass2 timing --data <data> --chapter ch1 --table <table>"
     assert command + "".join(f" --scene {s}" for s in movies) in fact().note
     assert fact().to_time == tuple(movies) and "saved review" not in fact().note
-    done = {"version": "timing-v1", "complete": True, "cues": []}
+    done = {"version": "timing-v2", "complete": True, "cues": []}
+    for s in movies:  # a complete record of an older version is not timed
+        written(data, s, kind="movie", timing={**done, "version": "timing-v1"})
+    assert fact().to_time == tuple(movies)
     for s in movies:
         written(data, s, kind="movie", timing=done)
     assert fact().note is None and fact().to_time == ()
