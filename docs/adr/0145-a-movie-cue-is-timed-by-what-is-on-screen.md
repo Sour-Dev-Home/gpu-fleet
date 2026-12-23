@@ -44,6 +44,16 @@ runs after `run` and before review; the chapter pipeline runs it after the pass 
    old and new time; a complete record that still matches makes no call. `key` is untouched, so `run` still skips the
    scene.
 6. **Never changed:** a hand-made scene. `--report` writes nothing and asks for no rewording.
+
+**A margin after every cut.** Added after listening in the game: a cue placed exactly on a camera cut still sounded
+early. The game's movie cuts 1-2 frames (0.03 to 0.07 s) after our cut times and the mod stops 0.01 to 0.04 s after a
+cue's time, so the movie froze on the last frame of the shot before. Every cue the step handles, kept ones included,
+therefore ends at least 0.2 s after the cut that starts its shot (arithmetic only, no model call; record version
+`timing-v2`, so older records are decided again, with their kept looks). When a spoken line is within 0.05 s of that
+time: the latest time at least 0.1 s after the cut and 0.05 s before the line, else the first silence after the line when
+it is in the cue's shots and passes the 5 s and next-cue rules, else the cue stays and is flagged `cue-early`. A shot
+shorter than 0.3 s cannot hold a cue: the next of the cue's own shots that can, else the middle of the shot. A margin
+never takes a cue up to the next one. `after` and `silence_after` follow. A second run finds the same times.
 7. **Failures.** A look refused twice or timed out, or a rewording call that fails, leaves only that cue: unchanged,
    flagged, the record not complete, so the next run asks again. A scene in which every look failed keeps its file. The
    usage limit stops with exit 3 and keeps finished scenes. Finished looks are kept in `<scene>/timing-looks.json`
@@ -85,6 +95,7 @@ filtered again (pass 2 checked it, and a reviewer may have changed it since).
 | Disagreement leaves the cue | A third look to break the tie | Some early cues stay for the reviewer | Many cues are flagged |
 | Reword past 5 s or past the next shot | Move however far it takes | The writer's text is changed by a second model call | Rewordings read worse than late cues |
 | One cue in, one cue out | Split a cue in two | A moment with two parts far apart keeps only one | The scene editor can take an added cue |
+| A fixed 0.2 s after a cut | Cues on the cut; or a margin measured per scene | Every cue on a cut pauses 0.2 s later than it could, and the margin can leave under 1 s before the next cue | The game's cut drift or the mod's stop delay changes |
 | Never touch a hand-made scene | Time it too | Its cues may be early | The maintainer wants it, and `--report` shows the need |
 | The pipeline goes on when timing fails | Fail the Pass 2 step | A scene can be reviewed untimed; only a note says so | Untimed scenes reach the game |
 

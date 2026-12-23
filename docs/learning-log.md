@@ -2357,3 +2357,18 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
 - **What the second review caught in those fixes:** widening the limit for long shots also widened it for the coarse
   frames of the next shots, so looks 8 s apart counted as agreeing and could start a rewording. Now only the cue's own
   shots widen it. Lesson: review the fix round too; a fix is new code.
+
+## 2026-12-22: a cue on a cut freezes the shot before (ADR 0145 margin, ADR 0146, both Proposed)
+
+- **Failure heard in the game:** cues placed exactly on a camera cut still sounded early. The game's movie cuts 1-2
+  frames (0.03 to 0.07 s) after our cut times and the mod stops 0.01 to 0.04 s after a cue's time, so the movie froze on
+  the last frame of the shot before. A time that is right on the file is not right in the player.
+- **Numbers:** 39 of 71 chapter 1 cues sat under 0.2 s after a cut.
+- **Failure: a rewording silently dropped a thing that mattered to the story.** Nothing compared the new words with the
+  old ones.
+- **Trial of a judge on the frames:** given only the current shot's frames, it called things missing that had shown in the
+  cue's earlier shots: 18 false or mixed failures of 71. Frames now come from all the cue's own shots. It also varied
+  between runs on 1-2 cues, so a judged failure needs two calls. Flash cuts make shots of 0.03 to 0.3 s.
+- **What was built:** the margin in `fleet-pass2 timing`, and `fleet-pass2 check`, which the export requires for a movie
+  card, plus a note of what a new wording dropped.
+- **Not done yet:** neither has run on real footage in this form, and the margin has not been heard in the game.
