@@ -41,7 +41,7 @@ dev = [
     # its CRT extra (ADR 0031, amendment). Dev group: the image builds with --no-dev and never needs it.
     "botocore[crt]",
     "httpx>=0.28.1",
-    "hypothesis==6.173.2",
+    "hypothesis==6.177.0",
     "pytest>=8",
 ]
 
