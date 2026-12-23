@@ -318,9 +318,9 @@ def export(data: Path, store: Store) -> list[Path]:
         written.append(out)
         if card["kind"] == "movie" and (data / name).is_dir():
             _keep_texts(data, name, card)
-    for name in bad:
-        v = views[name]
-        _keep_old_texts(data, name, data / v.borders.chapter / MOD / (v.borders.event or "") / "scene-card.json")  # fmt: skip
+    for name, v in views.items():  # before the outdated cards are removed
+        if name not in good and v.borders.kind == "movie" and _EVENT.fullmatch(v.borders.event or ""):  # fmt: skip
+            _keep_old_texts(data, name, data / v.borders.chapter / MOD / v.borders.event / "scene-card.json")  # fmt: skip
     for name, why in bad.items():
         print(f"{name}: no card for the mod: {why}")
     for old in outdated(data, good):

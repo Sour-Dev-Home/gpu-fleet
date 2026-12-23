@@ -153,6 +153,15 @@ def test_a_card_exported_before_the_check_existed_keeps_its_texts(data, movie):
     assert [e["brief"] for e in kept(data)] == ["An old gate."]
 
 
+def test_its_texts_are_kept_too_when_the_scene_has_no_card_at_all(data, movie):
+    mod_file(data).parent.mkdir(parents=True)
+    mod_file(data).write_text(json.dumps(export.mod_card(card(), EVENT)), "utf-8")
+    movie[0] = "an entry is marked wrong"
+    run_export(data)
+    assert not mod_file(data).exists()
+    assert [e["brief"] for e in kept(data)] == ["A gate opens."]
+
+
 def test_the_export_row_says_which_movies_need_the_check_and_how(data, store, movie):
     def note():
         got = pipeline_state.facts(data, "ch1", store, Runner(data, env={}), lambda s: False)
