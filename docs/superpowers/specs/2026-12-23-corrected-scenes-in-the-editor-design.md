@@ -29,11 +29,12 @@ are not the ones the last Use wrote, someone changed it since, so Use would lose
   "in use" for a changed scene.
 - Scenes made before this have no record. A one-time command writes them: for each hand-made scene whose `based_on` still
   names its draft, the file counts as changed when its texts, times or ids differ from the draft's. It must run before
-  anyone edits those drafts, because a saved edit makes the two cases look the same. A scene with no record after that is
-  allowed through, as today.
+  anyone edits those drafts, because a saved edit makes the two cases look the same. For a changed scene it writes
+  `changed`, which no hash matches, so Use refuses. A scene with no record after that is allowed through, as today.
 - The editor then offers one action: **Start again from the scene's pass 2**, which makes a new draft from the file in
   place and keeps the old one as `pass2-draft.old.json`. Today `draft_from_model` refuses a hand-made file; this lifts
-  that for this action only.
+  that for this action only. It also records the hash of the file it started from, so the next Use is allowed. The draft
+  takes the texts and importance saved on the Pass 2 page where there are any, else those edits would be lost at Use.
 - This does not help ch1-s001 until part 3 exists: its added cue is not in the skeleton, so Use refuses any draft that
   has it. Until then its texts are changed on its Pass 2 page.
 
