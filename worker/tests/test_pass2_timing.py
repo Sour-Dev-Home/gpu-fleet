@@ -969,7 +969,12 @@ def finer(rng, pieces, spans):
     pieces = [timing.Piece(n, a, z - a, Path(), "x", 1)
               for n, (a, z) in enumerate(zip(starts, [*starts[1:], end], strict=True), 1)]  # fmt: skip
     edges = [t + rng.uniform(0, 0.0045) + 0.005 * (k % 2 == 0) for s in spans for k, t in enumerate(s)]  # fmt: skip
-    return pieces, list(zip(edges[::2], edges[1::2], strict=True))
+    lines = []
+    for a, b in zip(edges[::2], edges[1::2], strict=True):
+        if lines and a - lines[-1][1] < 0.1:  # a gap with just the room for one time
+            a = lines[-1][1] + timing.ROOM + rng.uniform(0, 0.0009)
+        lines.append((a, b))
+    return pieces, lines
 
 
 @pytest.mark.parametrize("fine", [False, True], ids=["hundredths", "finer"])
