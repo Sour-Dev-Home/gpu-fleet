@@ -14,7 +14,7 @@ code and, where noted, measured on the real files (ids and counts only); none wa
 | # | Gap | Evidence |
 |---|---|---|
 | 1 | The scene editor still shows the draft from before the corrections and calls it "in use". **Use as the scene's pass 2** is off at first, but one edit and Save turns it on, and Use then puts the old texts and times back. | All four drafts differ from their `pass2.json` (28, 8, 5 and 17 entry times), yet the file's `based_on` still names the draft, which is all `in_use` looks at. `editor.use` checks that the draft is the one the page loaded, never that it is older than the file it replaces. Undo restores the file. |
-| 2 | After such a change the scene needs **Save** on its Pass 2 page, or the export drops its card. The queue does show the scene, but says "Pass 2 ran again after your review.", which is not what happened. The export only counts it in "N scene(s) not reviewed yet". | `pass2review.queue_items`; `export.scene_card` returns `NOT_REVIEWED` for both a scene never reviewed and one changed since its review |
+| 2 | After such a change the scene needs **Save** on its Pass 2 page, or the export drops its card. The queue does show the scene as waiting, but gives "Pass 2 ran again after your review." as the reason, which is not what happened. The export only counts it in "N scene(s) not reviewed yet". | `pass2review.queue_items`; `export.scene_card` returns `NOT_REVIEWED` for both a scene never reviewed and one changed since its review |
 | 3 | A cue cannot be split on a page, and a scene split by hand cannot be made again from the editor. | `editor.hand_doc` refuses ids that are not the skeleton's. ch1-s001 has 33 entries where its file had 32 before. |
 
 ## Proposal
@@ -25,16 +25,23 @@ A hand-made `pass2.json` records the draft it came from (`based_on`). When the f
 are not the ones the last Use wrote, someone changed it since, so Use would lose that change.
 
 - Use records the SHA-256 of the file it writes, in a small file beside the draft. Use compares it with the file in
-  place and answers 409 when they differ. A scene with no record counts as changed when its texts, times or ids differ
-  from the draft's. The page stops saying "in use" for a changed scene.
+  place and answers 409 when they differ. Undo puts the earlier record back with the earlier file. The page stops saying
+  "in use" for a changed scene.
+- Scenes made before this have no record. A one-time command writes them: for each hand-made scene whose `based_on` still
+  names its draft, the file counts as changed when its texts, times or ids differ from the draft's. It must run before
+  anyone edits those drafts, because a saved edit makes the two cases look the same. A scene with no record after that is
+  allowed through, as today.
 - The editor then offers one action: **Start again from the scene's pass 2**, which makes a new draft from the file in
   place and keeps the old one as `pass2-draft.old.json`. Today `draft_from_model` refuses a hand-made file; this lifts
   that for this action only.
+- This does not help ch1-s001 until part 3 exists: its added cue is not in the skeleton, so Use refuses any draft that
+  has it. Until then its texts are changed on its Pass 2 page.
 
 ### 2. Say that the scene changed since the review
 
 - Queue: "This scene changed after your review. Save it again to keep its card." It covers a pass 2 rerun and a direct
-  change alike, so the app does not have to know which happened. The card already opens the right page.
+  change alike, so the app does not have to know which happened. The card opens the Pass 2 page, except when the scene's
+  inputs changed too: then it opens the editor, as today (ADR 0102).
 - Export: one line per scene, `<scene>: changed since its review: save it on its Pass 2 page`, apart from the count of
   scenes never reviewed. `effective_on` already returns whether a stale review exists.
 
@@ -49,7 +56,9 @@ are not the ones the last Use wrote, someone changed it since, so Use would lose
   The scene needs a new review anyway, because reviews are tied to the file's hash.
 - The draft marks the entries it added. `hand_doc` leaves them out and renumbers before it compares the skeleton, and
   still refuses any other difference. Only cues can be added: never a card, a box or a recap.
-- To settle before building: whether `fleet-pass2 check` reuses its answers for renumbered cues, or asks again.
+- `fleet-pass2 check` reuses its answers for renumbered cues, since they are kept by text, looks and frames. Acceptances
+  of failed cues are lost, because they hold the cue's id: the maintainer accepts those again.
+- To settle before building: which `shots`, `after` and `silence_after` the new cue gets. The check and the card use them.
 - A changed cue goes through Save and `fleet-pass2 check` like any other. Merging two cues is out: clearing a cue and
   rewriting its neighbour is not possible today either, and nobody has needed it.
 

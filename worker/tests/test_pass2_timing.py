@@ -902,6 +902,30 @@ def test_a_time_rounded_up_into_the_next_shot_gets_that_shots_margin():
     assert timing.margin(sc, {"id": "silent:1", "at": new, "shots": [2, 3]}, None) == new
 
 
+@pytest.mark.parametrize(
+    ("cut", "lines", "shots", "next_at"),
+    [
+        (12.9, [(8.12, 12.8796), (13.0, 17.5)], [2, 3], None),  # 9.5 s later
+        (9.0, [(8.12, 8.9796)], [2], None),  # past its own shots
+        (9.0, [(8.12, 8.9796)], [2, 3], 9.985),  # under 1 s before the next cue
+    ],
+    ids=["wait", "own-shots", "gap"],
+)
+def test_the_next_shots_margin_obeys_the_wait_the_shots_and_the_gap(cut, lines, shots, next_at):
+    sc = scene_of([0.0, 8.0, cut], 20.0, lines)
+    assert timing.margin(sc, {"id": "silent:1", "at": 8.0, "shots": shots}, next_at) is None
+
+
+def test_a_reworded_cue_is_never_put_back_into_the_line_before_its_slot(world):
+    world.line = (8.5, 10.0004)
+    path = world.scene("ch1-s001", [cue(1, 8.0, [3])])
+    world.seen = {"Cue number 1 shows here.": [[("short", 9.0), ("short", None)]]}
+    world.rewords = [reword(10.001)]
+    assert world.timing() == 0
+    assert entry(path, 1)["at"] == 10.001
+    assert 10.001 in [s["at"] for s in world.asked[0]["payload"]["slots"]]
+
+
 @pytest.mark.parametrize(("end", "at"), [(10.0004, 10.001), (10.0006, 10.001), (10.0, 10.0)])
 def test_a_new_time_is_never_rounded_back_into_the_line_it_was_moved_past(end, at):
     e = {"id": "silent:1", "at": 8.2, "shots": [2]}
@@ -915,7 +939,29 @@ def test_rounding_ahead_of_a_line_keeps_the_room_before_it():
     assert new == pytest.approx(8.15)  # 8.1504 rounded up would leave under ROOM
 
 
-@pytest.mark.parametrize("damage", [[], [[True, "x", "soon"]], [["yes", "x", 10.0]], 5], ids=json.dumps)  # fmt: skip
+@pytest.mark.parametrize(
+    "damage",
+    [
+        [],
+        [[True, "x", "soon"]],
+        [["yes", "x", 10.0]],
+        [[True, "x", -5.0]],
+        [[True, "x", float("nan")]],
+        [[True, "x", 10**400]],
+        [[True, "\ud800", 10.0]],
+        5,
+    ],
+    ids=[
+        "empty",
+        "time-text",
+        "short-text",
+        "negative",
+        "nan",
+        "huge",
+        "half-a-character",
+        "number",
+    ],
+)
 def test_a_damaged_kept_look_is_asked_again(world, damage):
     path = world.scene("ch1-s001", [cue(1, 8.0, [3])])
     world.seen = said(1, 10.0)

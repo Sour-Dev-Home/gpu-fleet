@@ -313,6 +313,17 @@ def _parallel(jobs: list[Callable]) -> list:
     return [f.result() for f in futures]
 
 
+def saved(path: Path) -> dict:
+    """A file these commands wrote for themselves; {} when it is missing or damaged. JSON can also hold half a
+    character (a lone surrogate), which cannot be written again: that counts as damaged."""
+    try:
+        got = json.loads(path.read_text(encoding="utf-8"))
+        json.dumps(got, ensure_ascii=False).encode("utf-8")
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
 class Kept:
     """A scene's finished looks, on disk in its folder (their words are derived text), so that a run stopped by the
     usage limit does not ask them again. write False (--report): read only."""
@@ -321,10 +332,7 @@ class Kept:
 
     def __init__(self, path: Path, write: bool):
         self.path, self.write, self.lock = path, write, threading.Lock()
-        try:
-            looks = json.loads(path.read_text(encoding="utf-8"))["looks"]
-        except (OSError, ValueError, KeyError, TypeError, RecursionError):
-            looks = None
+        looks = saved(path).get("looks")
         self.looks: dict = looks if isinstance(looks, dict) else {}
 
     @staticmethod
@@ -333,7 +341,7 @@ class Kept:
         return any(t.short for t in things) and all(
             isinstance(t.short, bool)
             and isinstance(t.what, str)
-            and (t.at is None or type(t.at) in (int, float))
+            and (t.at is None or (type(t.at) in (int, float) and 0 <= t.at < 1e6))
             for t in things
         )
 
@@ -441,7 +449,7 @@ def reword(
     points = [t.at for t in things if t.at is not None] + [
         shot_starts(sc.pieces)[s] + KEEP for s in e["shots"]
     ]
-    later = {round(cue_time(p, sc.spans, sc.end)[0], 3) for p in points if p > at + KEEP}
+    later = {_whole(sc, cue_time(p, sc.spans, sc.end)[0]) for p in points if p > at + KEEP}
     slots = [at, *sorted(s for s in later if at < s <= top + 1e-6)]
     cap = {k: sc.cfg[f"silent_{k}_cap"] for k in ("brief", "full")}
     payload = {
@@ -516,11 +524,17 @@ def inputs_hash(sc: Scene, doc: dict) -> str:
     ).hexdigest()
 
 
+def _whole(sc: Scene, at: float) -> float:
+    """To the nearest millisecond, but never back into the line it was moved past."""
+    near = round(at, 3)
+    if any(a < near < b - 1e-6 and at >= b - 1e-6 for a, b in sc.spans):
+        return math.ceil(at * 1000 - 1e-6) / 1000
+    return near
+
+
 def _retime(sc: Scene, e: dict, at: float) -> None:
     """The new time, and the fields that follow it: only those the entry already has."""
-    e["at"] = round(at, 3)
-    if any(a < e["at"] < b - 1e-6 and at >= b - 1e-6 for a, b in sc.spans):
-        e["at"] = math.ceil(at * 1000 - 1e-6) / 1000  # not back into the line it was moved past
+    e["at"] = _whole(sc, at)
     if "silence_after" in e:
         e["silence_after"] = round(cue_time(at, sc.spans, sc.end)[1], 2)
     if "after" in e:
@@ -594,7 +608,15 @@ def margin(sc: Scene, e: dict, next_at: float | None) -> float | None:
     least = starts[shot_of(new)] + LEAST - 1e-6
     raw, new = new, up if after or into_line or down < least <= new else down
     if starts[shot_of(new)] > starts[shot_of(raw)]:  # rounded into the next shot: its margin counts
-        return margin(sc, e | {"at": new}, next_at)
+        new = margin(sc, e | {"at": new}, next_at)
+        # the limits count from where this cue was, not from where the rounding put it
+        if (
+            new is None
+            or new > sc.limit(e) - 1e-6
+            or new - at > WAIT
+            or (next_at is not None and next_at - new < GAP)
+        ):
+            return None
     return new if next_at is None or new < next_at - 1e-6 else None
 
 

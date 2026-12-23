@@ -34,6 +34,7 @@ from .timing import (
     looks_for,
     one_shot,
     pieces_of,
+    saved,
     shot_at,
     shot_starts,
 )
@@ -247,17 +248,9 @@ def judge_cues(cues: list[Cue], kept: Answers, run: Callable) -> list[tuple[str,
     return out
 
 
-def _previous(path: Path) -> dict:
-    try:
-        got = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return {}
-    return got if isinstance(got, dict) else {}
-
-
 def _last_result(folder: Path) -> dict:
     """The last check's result; a damaged one counts as none, its acceptances too."""
-    got = _previous(folder / RESULT)
+    got = saved(folder / RESULT)
     cues, accepted = got.get("cues"), got.get("accepted", [])
     if (
         not isinstance(cues, list)
@@ -273,18 +266,9 @@ def _last_result(folder: Path) -> dict:
     return got
 
 
-def _writable(rows: list[dict]) -> bool:
-    """JSON can hold half a character (a lone surrogate), which no file or prompt can."""
-    try:
-        json.dumps(rows, ensure_ascii=False).encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return True
-
-
 def _old_texts(folder: Path, cues: list[dict]) -> list[dict] | None:
     """The last exported card's texts, when the new short texts differ from them. A damaged file counts as none."""
-    old = _previous(folder / EXPORTED).get("cues")
+    old = saved(folder / EXPORTED).get("cues")
     if not isinstance(old, list) or not all(
         isinstance(e, dict)
         and "at" in e
@@ -292,8 +276,6 @@ def _old_texts(folder: Path, cues: list[dict]) -> list[dict] | None:
         and isinstance(e.get("brief"), str)
         for e in old
     ):
-        return None
-    if not _writable(old):
         return None
     if not old or [(e["id"], e["brief"]) for e in old] == [(e["id"], e["brief"]) for e in cues]:
         return None
@@ -311,7 +293,7 @@ def dropped(folder: Path, name: str, old: list[dict], cues: list[dict], run: Cal
     payload = {"old": texts(old), "new": texts(cues)}
     said = json.dumps([load_prompt(DROPPED), payload], ensure_ascii=False, sort_keys=True)
     key = hashlib.sha256(said.encode("utf-8")).hexdigest()
-    kept = _previous(folder / LOST)
+    kept = saved(folder / LOST)
     ids = {e["id"] for e in old}
 
     def sound(things: object) -> bool:

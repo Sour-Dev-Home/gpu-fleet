@@ -397,8 +397,9 @@ def test_only_a_failed_cue_as_it_was_checked_can_be_accepted(world, why):
         [["a hidden lantern", ["now"], None]],
         [["a hidden lantern", "partly", "yes"]],
         [[5, "now", None]],
+        [["\ud800", "now", None]],
     ],
-    ids=["empty", "number", "not-rows", "seen", "seen-list", "before", "what"],
+    ids=["empty", "number", "not-rows", "seen", "seen-list", "before", "what", "half-a-character"],
 )
 def test_a_damaged_kept_answer_is_asked_again_and_never_a_pass(world, kept):
     world.scene("ch1-s001", [cue(1, 8.5, [3])])
@@ -426,6 +427,7 @@ DAMAGED = [
     {"accepted": 5},
     {"accepted": None},
     {"accepted": [["x"]]},
+    {"accepted": ["\ud800"]},
 ]
 
 

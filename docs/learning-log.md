@@ -2406,4 +2406,8 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   `--accept`. Two more rounding faults, each under a thousandth of a second or 2 in 55,216 generated cases, are fixed
   too. Lesson: fix a kind of fault everywhere it can occur, not only where it was reported; and what is read back must
   pass the same test as when it was first accepted.
+- **What a fourth review found:** the fix for one of those rounding faults restarted the calculation from the moved time,
+  so the 5 s limit counted from there: a cue could move 9.5 s. The limits now count from where the cue was. All five
+  saved files go through one loader, so a new kind of damage is handled in one place. Lesson: a fix needs a review as
+  much as the code it fixes.
 - **Not done yet:** the margin has not been heard in the game.
