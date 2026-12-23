@@ -2381,6 +2381,9 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   passed and 3 failed. All 3 were real: two pauses came as the action was only starting, and one landed on a blink.
   Moves of 0.2 to 0.5 s fixed them, and then all 72 passed. An earlier trial judge had passed all three. A scene of 6
   cues took 31 s, and 0.4 s when nothing had changed.
+- **First real run of the margin** (copies of two movies with their first wordings, 34 cues): 3 kept, 19 given a new
+  time only, 9 reworded, 3 left flagged for the maintainer. One cue is under 0.2 s after its cut (0.15 s). A second run
+  changed nothing.
 - **Two lock tests failed in two full runs and passed alone.** The local run splits the script tests into two parallel
   lanes, and the installer tests in both lanes take the same lock for the whole Windows user. They now share one lane.
   Lesson: the same failure twice is a cause, not bad luck.
