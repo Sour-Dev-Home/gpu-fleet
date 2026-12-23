@@ -2377,4 +2377,11 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   compare with. Lesson: a rule applied once, then another, is not both rules holding. A seeded test over 4000 generated
   cut and line layouts now asks for the same answer twice. A mutation that survived also showed a helper returning the
   last shot for a time before the first cut.
-- **Not done yet:** neither has run on real footage in this form, and the margin has not been heard in the game.
+- **First real run of the check** (copies of the four chapter 1 movies, 72 cues with the margin and new wordings): 69
+  passed and 3 failed. All 3 were real: two pauses came as the action was only starting, and one landed on a blink.
+  Moves of 0.2 to 0.5 s fixed them, and then all 72 passed. An earlier trial judge had passed all three. A scene of 6
+  cues took 31 s, and 0.4 s when nothing had changed.
+- **Two lock tests failed in two full runs and passed alone.** The local run splits the script tests into two parallel
+  lanes, and the installer tests in both lanes take the same lock for the whole Windows user. They now share one lane.
+  Lesson: the same failure twice is a cause, not bad luck.
+- **Not done yet:** the margin has not been heard in the game.
