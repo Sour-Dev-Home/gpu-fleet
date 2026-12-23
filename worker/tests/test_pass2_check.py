@@ -285,6 +285,36 @@ def test_only_ids_counts_and_verdicts_reach_the_console(world, capsys):
         assert text not in out
 
 
+# ---- a stop inside a spoken line ----
+@pytest.mark.parametrize(
+    ("at", "importance", "told"),
+    [
+        (9.0, "essential", True),
+        (9.0, "detail", False),  # it does not stop the movie
+        (8.0, "essential", False),  # as the line starts
+        (10.0, "essential", False),  # as it ends
+        (12.5, "essential", False),
+    ],
+)
+def test_an_essential_cue_inside_a_line_is_told_and_never_held(world, capsys, at, importance, told):
+    world.line = (8.0, 10.0)
+    world.scene("ch1-s001", [cue(1, at, [3], importance=importance)])
+    assert world.check() == 0
+    assert verdicts(world) == {"silent:1": "pass"}
+    said = (
+        "ch1-s001 silent:1 warning: stops the movie inside a spoken line" in capsys.readouterr().out
+    )
+    assert said == told
+
+
+def test_only_the_scenes_own_lines_count(world, capsys):
+    world.line = (109.0, 111.0)  # the first scene's line lies in the second scene's time
+    world.scene("ch1-s001", [cue(1, 8.5, [3])])
+    world.scene("ch1-s002", [cue(1, 10.0, [3], importance="essential")])
+    assert world.check() == 0
+    assert "warning" not in capsys.readouterr().out
+
+
 # ---- the maintainer's word ----
 def test_a_failed_cue_can_be_accepted_and_the_acceptance_outlasts_a_rerun(world):
     world.scene("ch1-s001", [cue(1, 8.5, [3])])

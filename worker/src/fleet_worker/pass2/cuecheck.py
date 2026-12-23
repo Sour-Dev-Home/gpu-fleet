@@ -294,6 +294,14 @@ def dropped(folder: Path, name: str, old: list[dict], cues: list[dict], run: Cal
     return True
 
 
+def inside_a_line(cues: list[dict], spans: list[tuple[float, float]]) -> list[str]:
+    """The essential cues whose time is inside a spoken line: they stop the movie, a detail does not. To the
+    millisecond, as cue times are, so a cue exactly where a line starts or ends is outside it."""
+    spans = [(round(a, 3), round(b, 3)) for a, b in spans]
+    return [e["id"] for e in cues
+            if e.get("importance") == "essential" and any(a < round(e["at"], 3) < b for a, b in spans)]  # fmt: skip
+
+
 def check_scene(ch: Chapter, data: Path, s: dict, cfg: dict, run: Callable) -> bool:
     """Judge one movie scene's card and write its result. False: a cue could not be checked."""
     name, start = s["scene"], s["start"]
@@ -327,6 +335,11 @@ def check_scene(ch: Chapter, data: Path, s: dict, cfg: dict, run: Callable) -> b
             why = f" {r['reason']}" if "reason" in r else ""
             mine = " (accepted)" if r["sha256"] in accepted else ""
             print(f"{name} {r['id']} {r['verdict']}{why}{mine}", flush=True)
+    # a warning only: a pause within the line can be the right place, and only the maintainer hears that
+    for cue_id in inside_a_line(
+        cues, [(x["t"] - start, x["end"] - start) for x in ch.lines if x["scene"] == name]
+    ):
+        print(f"{name} {cue_id} warning: stops the movie inside a spoken line", flush=True)
     counts = " ".join(f"{k}={sum(r['verdict'] == k for r in rows)}" for k in ("pass", "fail", "unchecked"))  # fmt: skip
     print(f"{name} check: done {counts}", flush=True)
     if old and dropped(folder, name, old, cues, run):

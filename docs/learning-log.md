@@ -2387,4 +2387,7 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
 - **Two lock tests failed in two full runs and passed alone.** The local run splits the script tests into two parallel
   lanes, and the installer tests in both lanes take the same lock for the whole Windows user. They now share one lane.
   Lesson: the same failure twice is a cause, not bad luck.
+- **Failure: the check looked at the picture and not at the speech.** A cue added by hand stops the movie inside a spoken
+  line; it was put in a pause on purpose, but nothing said so to the maintainer before the save, and the session that
+  installs the cards found it. The check now warns about an essential cue inside a line: 1 of 72 in chapter 1's movies.
 - **Not done yet:** the margin has not been heard in the game.

@@ -556,11 +556,10 @@ named in the entry.
 - **Where may pass 2 send frames and dialogue?** Chosen: only to a local model host, checked against an allow-list of
   local host forms, unless `--allow-remote-model` is given. Give up: bare LAN names and IPv6-only hosts need the flag.
   Rejected: no check, and resolving the name to an address. [0082](adr/0082-pass2-model-url-local-hosts-only.md)
-- **Do descriptions go to Anthropic?** Chosen: four exceptions, all through Claude Code on the subscription: Sonnet
+- **Do descriptions go to Anthropic?** Chosen: six exceptions, all through Claude Code on the subscription: Sonnet
   writes shot descriptions from frames (0104), writes pass 2 one call per scene (0106), matches the cast with a movie
-  scene's shot descriptions (0112), and times movie cues from frames and the cue's text (0145). The check of a movie's cues
-  before export sends the same kinds of thing and, for what a new wording dropped, a scene's old and new cue texts (0146,
-  Proposed). Give up: derived text leaves the maintainer's machines for those steps, a
+  scene's shot descriptions (0112), times movie cues from frames and the cue's text (0145), checks them before export from
+  the same kinds of thing, and compares a movie scene's old and new cue texts for lost details (both 0146). Give up: derived text leaves the maintainer's machines for those steps, a
   seed, and, on a limit, the chapter does not finish (no automatic fallback to the 8B). Chosen over: the local 8B (58%
   at best on the answer key) and the metered API. Opus (83%) was rejected for now: about 8 points of recall for the
   limits. [0104](adr/0104-shot-descriptions-by-sonnet-through-claude-code.md),

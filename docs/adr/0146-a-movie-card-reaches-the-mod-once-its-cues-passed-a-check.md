@@ -43,6 +43,9 @@ cues, 39 sat under 0.2 s after a cut, and one rewording dropped a thing that mat
    pending and the export keeps the old texts, though the card itself goes out; a later `check` makes it from the kept
    answers, without judging the cues again. A card whose cues were all removed needs no check to go out, and its old
    texts stay until a check has compared them.
+8. **A stop inside a spoken line.** An essential cue stops the movie; a detail waits for a key. An essential cue whose
+   time is inside a line of `lines.json` gets a console warning, computed in code on every run. It never blocks and is
+   not kept in the result.
 
 **What is sent** (subscription only): frames of the cue's own shots and around its time, one cue's short text, the looks
 and labels of the people it names, and, for dropped content, the old and new short and long texts of one scene. No line of
@@ -69,6 +72,7 @@ the script table is put in a prompt, but **frames can show burned-in subtitles**
 | Frames from all the cue's own shots | The current shot only, or also the shots between its own | More frames per call; what showed only between them is not seen | Calls take a noticeable share of the usage window |
 | Acceptance bound to id, time, text, shots and footage | Accept the cue id for good | Any edit or re-cut asks again | Re-accepting the same judgement becomes routine |
 | Dropped content is a note | Block the export on it | An important loss can be exported unread | A loss reaches a player |
+| A stop inside a line is a warning | Fail the cue | A stop that cuts a word can be exported | The by-ear test finds one that sounds bad |
 
 ## Alternatives considered
 - **Put the check inside `timing`:** it runs before review, so it would not see the edited or hand-made texts.

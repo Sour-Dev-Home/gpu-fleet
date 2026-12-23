@@ -1644,8 +1644,10 @@ changed. A job already running keeps the version it started with.
    It **sends frames (which can show burned-in subtitles), cue texts and the looks of the people they name to
    Anthropic**, on the subscription, and, when a card's texts differ from the last exported one's, the scene's old and new
    texts. It changes neither the card nor `pass2.json`.
-   - Lines are `<scene> <cue> fail cut|judged` or `unchecked`; passed cues are only counted. `cut` means the frames around
+   - Verdict lines are `<scene> <cue> fail cut|judged` or `unchecked`; passed cues are only counted. `cut` means the frames around
      the time are in two shots. Fix the cue on the pass 2 page (or in the scene editor), export and check again.
+   - `<scene> <cue> warning: stops the movie inside a spoken line`: an essential cue sits inside a line (by
+     `lines.json`). It never blocks. Listen to it: if it cuts a word, move the cue or make it a detail.
    - The check is wrong about a cue: `fleet-pass2 check --data <data> --accept ch1-s001:silent:3`. It holds until that
      cue's time, short text or shots change, or the scene's footage or start does (check again after that).
    - `borders not settled`: confirm the scene's borders on the chapter page first; no check can run on it until then.
