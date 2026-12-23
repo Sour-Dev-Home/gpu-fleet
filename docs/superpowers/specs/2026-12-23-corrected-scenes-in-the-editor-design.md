@@ -17,6 +17,20 @@ code and, where noted, measured on the real files (ids and counts only); none wa
 | 2 | After such a change the scene needs **Save** on its Pass 2 page, or the export drops its card. The queue does show the scene as waiting, but gives "Pass 2 ran again after your review." as the reason, which is not what happened. The export only counts it in "N scene(s) not reviewed yet". | `pass2review.queue_items`; `export.scene_card` returns `NOT_REVIEWED` for both a scene never reviewed and one changed since its review |
 | 3 | A cue cannot be split on a page, and a scene split by hand cannot be made again from the editor. | `editor.hand_doc` refuses ids that are not the skeleton's. ch1-s001 has 33 entries where its file had 32 before. |
 
+## Facts this rests on
+
+| Fact | Where |
+|---|---|
+| "In use" compares only the draft's hash with the file's `based_on` | function `payload`, `review/src/fleet_review/editor.py:268` |
+| Use checks the draft the page loaded, not the file it replaces | function `use`, `review/src/fleet_review/editor.py:370-396` |
+| Use refuses entry ids that are not the scene's skeleton | function `hand_doc`, `review/src/fleet_review/editor.py:305-306` |
+| A new draft cannot start from a hand-made file | function `draft_from_model`, `review/src/fleet_review/editor.py:139-142` |
+| A saved edit turns the Use button on | function `primaryState`, `review/src/fleet_review/static/editor-plan.js:183-190` |
+| A changed scene is queued as "Pass 2 ran again after your review." | function `queue_items`, `review/src/fleet_review/pass2review.py:441-444` |
+| The export gives a changed scene the same reason as one never reviewed | function `scene_card`, `review/src/fleet_review/export.py:57-58` |
+| The check keeps its answers by text, looks and frames, not by cue id | function `judge`, `worker/src/fleet_worker/pass2/cuecheck.py:203-204` |
+| An acceptance holds the cue's id | function `cue_hash`, `worker/src/fleet_worker/pass2/cuecheck.py:61-64` |
+
 ## Proposal
 
 ### 1. Use refuses an old draft
