@@ -25,10 +25,12 @@ Feed in the maintainer's Terraform and Ansible books when they share paths; foll
 - Kubernetes is a backend (kind locally, then GKE Autopilot + KEDA on backlog), not the control layer.
 - Copyrighted footage only goes to the maintainer's own backends. Volunteers get `open` jobs only; `derived` text
   (descriptions, the script table, the story bible) also stays on the maintainer's backends unless the
-  maintainer decides otherwise (2026-11-25; see GLOSSARY.md "Data class"). Four exceptions go to Anthropic through Claude
-  Code on the subscription: frames for shot descriptions (ADR 0104), one scene's derived text for pass 2 (ADR 0106), the
-  cast's looks with a movie scene's shot descriptions (ADR 0112), and, for cue timing, frames with a movie cue's text, the
-  looks of the people it names and, to reword it, the shot descriptions (ADR 0145).
+  maintainer decides otherwise (2026-11-25; see GLOSSARY.md "Data class"). Six exceptions go to Anthropic through Claude
+  Code on the subscription: frames for shot descriptions (ADR 0104); one scene's derived text for pass 2 (ADR 0106); the
+  cast's looks with a movie scene's shot descriptions (ADR 0112); for cue timing, frames with a movie cue's text, the
+  looks of the people it names and, to reword it, the shot descriptions (ADR 0145); to check a movie cue before export,
+  frames with its text and the looks of the people it names (ADR 0146); and a movie scene's old and new descriptions, to
+  spot lost details (ADR 0146).
 - Local AMD GPU (RX 9070, ROCm): Ollama with `use_mmap=false` and an explicit `num_ctx`.
 
 ## Rules
