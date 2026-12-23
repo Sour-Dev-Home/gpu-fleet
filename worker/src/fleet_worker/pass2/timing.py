@@ -200,15 +200,7 @@ def look(
 ) -> list[Thing]:
     """One independent look at the frames. Refused (and asked once more) unless every frame was read and every frame
     number exists."""
-    exe = "claude"
-    if run is subprocess.run:
-        found = shutil.which("claude")
-        if found is None:
-            raise DescribeError("claude is not on PATH")
-        exe = found
     cfg = dataclasses.replace(pass1.VERSIONS["pass1-v2"], max_side=MAX_SIDE)
-    args = list(_ARGS)
-    args[args.index("--max-turns") + 1] = str(MAX_TURNS)
     with tempfile.TemporaryDirectory() as tmp:
         names, times = [], []
         for piece, wanted, _ in plan(shots, pieces):
@@ -226,33 +218,47 @@ def look(
             ("{full}", full),
         ):
             prompt = prompt.replace(mark, value)
-        failure: DescribeError | None = None
-        for _attempt in range(2):
-            try:
-                proc = run([exe, *args], cwd=tmp, input=prompt, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", env=child_env(), timeout=LOOK_TIMEOUT, check=False)  # fmt: skip
-            except subprocess.TimeoutExpired:
-                raise BadAnswer("timeout") from None
-            read, result = _parse(proc.stdout or "")
-            limits.report(proc.stdout or "")
-            got = sum(x in read for x in names)
-            bad = result is None or result.get("is_error") or result.get("subtype") != "success"
-            said = f"{(result or {}).get('result', '')}\n{proc.stderr or ''}"
-            if (bad or got == 0) and _LIMIT.search(said):
-                raise LookLimit("usage limit")
-            if bad:
-                failure = BadAnswer("no result" if result is None else "error result")
-                continue
-            if got < len(names):
-                failure = Unread(f"read {got} of {len(names)} frames")
-                continue
-            things = _things(str(result.get("result", "")), times)
-            if things is None:
-                failure = BadAnswer("not the asked answer")
-                continue
-            return things
-        assert failure is not None
-        raise failure
+        return ask_frames(run, tmp, names, prompt, lambda said: _things(said, times))
+
+
+def ask_frames(run: Callable, cwd: str, names: list[str], prompt: str, parse: Callable):
+    """One `claude` call that must read every one of the frames in `cwd`, asked once more when its answer is refused.
+    parse: the answer's text -> the value, or None when it is not the asked shape."""
+    exe = "claude"
+    if run is subprocess.run:
+        found = shutil.which("claude")
+        if found is None:
+            raise DescribeError("claude is not on PATH")
+        exe = found
+    args = list(_ARGS)
+    args[args.index("--max-turns") + 1] = str(MAX_TURNS)
+    failure: DescribeError | None = None
+    for _attempt in range(2):
+        try:
+            proc = run([exe, *args], cwd=cwd, input=prompt, capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", env=child_env(), timeout=LOOK_TIMEOUT, check=False)  # fmt: skip
+        except subprocess.TimeoutExpired:
+            raise BadAnswer("timeout") from None
+        read, result = _parse(proc.stdout or "")
+        limits.report(proc.stdout or "")
+        got = sum(x in read for x in names)
+        bad = result is None or result.get("is_error") or result.get("subtype") != "success"
+        said = f"{(result or {}).get('result', '')}\n{proc.stderr or ''}"
+        if (bad or got == 0) and _LIMIT.search(said):
+            raise LookLimit("usage limit")
+        if bad:
+            failure = BadAnswer("no result" if result is None else "error result")
+            continue
+        if got < len(names):
+            failure = Unread(f"read {got} of {len(names)} frames")
+            continue
+        value = parse(str(result.get("result", "")))
+        if value is None:
+            failure = BadAnswer("not the asked answer")
+            continue
+        return value
+    assert failure is not None
+    raise failure
 
 
 def _missing(things: list[Thing]) -> bool:
@@ -295,6 +301,8 @@ class Kept:
     """A scene's finished looks, on disk in its folder (their words are derived text), so that a run stopped by the
     usage limit does not ask them again. write False (--report): read only."""
 
+    row = Thing  # what each answer is a list of
+
     def __init__(self, path: Path, write: bool):
         self.path, self.write, self.lock = path, write, threading.Lock()
         try:
@@ -307,7 +315,7 @@ class Kept:
         with self.lock:
             rows = self.looks.get(key)
         try:
-            return None if rows is None else [Thing(*r) for r in rows]
+            return None if rows is None else [self.row(*r) for r in rows]
         except TypeError:
             return None
 

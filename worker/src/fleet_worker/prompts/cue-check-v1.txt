@@ -1,0 +1,19 @@
+# cue-check-v1: whether what a movie cue names is on screen when the movie pauses for it (ADR 0146)
+You check one audio description of a game's cutscene. The movie is paused at one moment and the description is read to a
+blind player. The folder holds frames. Those named now_a, now_b and now_c are 0.1 s before, at, and 0.1 s after the
+pause. Those named earlier_ came before it, in order (there may be none). Read EVERY frame file, one Read call per file:
+{files}
+
+DESCRIPTION: {brief}
+{looks}
+List every separate thing the description says is seen: each person, each object, each action or state. For each give
+"what" (a few words) and "seen":
+- "now": all three now_ frames show it,
+- "partly": some of the now_ frames show it, not all three,
+- "earlier": no now_ frame shows it, but an earlier_ frame does,
+- "no": no frame shows it.
+For a "partly" thing also give "before": true when an earlier_ frame shows it, else false.
+Do not take the description's word for anything: look at the frames. A thing is shown when a person watching would notice
+it and know what it is, not a sliver, a blur or something hidden. A person counts when they can be told by the look given
+(or, with no look given, by what the description says of them). An action counts when the frames fit it.
+Answer with only one JSON object: {"things": [{"what": "", "seen": "", "before": false}]}

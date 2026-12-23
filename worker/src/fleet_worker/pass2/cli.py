@@ -387,6 +387,19 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="write no file and ask for no rewording; only print ids, outcomes and times",
     )
+    ck = sub.add_parser(
+        "check",
+        help="judge each movie cue of the exported card against its frames (ADR 0146); sends frames, cue texts and looks",
+    )
+    ck.add_argument("--data", required=True, type=Path)
+    ck.add_argument("--chapter")
+    ck.add_argument("--table", type=Path)
+    ck.add_argument("--scene", action="append", default=[], help="only this scene (repeatable)")
+    ck.add_argument(
+        "--accept",
+        metavar="SCENE:CUE",
+        help="accept a cue that failed, as it is now (no model call); --chapter and --table are not needed",
+    )
     s = sub.add_parser(
         "bible-score", help="score a bible draft against a confirmed bible.json (ADR 0073)"
     )
@@ -569,6 +582,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     if a.cmd == "timing":
         return _timing(a)
+    if a.cmd == "check":
+        return _check(a)
     if a.cmd == "bible-score":
         return _bible_score(a)
     if a.cmd == "reference":
@@ -612,6 +627,27 @@ def _timing(a) -> int:
     return timing.time_chapter(
         ch, a.data, load_config(a.data), a.scene, report=a.report, run=subprocess.run
     )
+
+
+def _check(a) -> int:
+    """ADR 0146: judge each movie cue of the exported card, or accept one that failed. Ids, verdicts and counts only."""
+    import subprocess
+
+    from . import cuecheck
+    from .bundle import ChapterError, load_chapter
+    from .config import load_config
+
+    if a.accept:
+        return cuecheck.accept(a.data, a.accept)
+    if not (a.chapter and a.table):
+        print("fleet-pass2 check: --chapter and --table are needed", file=sys.stderr)
+        return 2
+    try:
+        ch = load_chapter(a.data, a.chapter, a.table)
+    except ChapterError as e:
+        print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
+        return 1
+    return cuecheck.check_chapter(ch, a.data, load_config(a.data), a.scene, run=subprocess.run)
 
 
 def _lock_model() -> tuple[str, str]:
