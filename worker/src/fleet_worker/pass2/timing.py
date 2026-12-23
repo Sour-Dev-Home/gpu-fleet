@@ -41,7 +41,7 @@ from .rules import (
 from .run import _write_atomic
 from .skeleton import cue_time
 
-VERSION = "timing-v1"  # the record's shape and the decisions below
+VERSION = "timing-v2"  # the record's shape and the decisions below
 VISIBLE = "visible-v1"
 REWORD = "reword-v1"
 
@@ -50,6 +50,13 @@ AGREE = 0.6  # two looks this close say the same; where frames are further apart
 FRAME = 0.05  # a frame taken for a time sits this close to it
 GAP = 1.0  # the least time before the next cue
 WAIT = 5.0  # the longest a cue may be moved
+# The game cuts 1-2 frames after our cut times and the mod stops 0.01-0.04 s after a cue's time, so a cue on a cut
+# freezes the movie on the shot before.
+AFTER = 0.2  # the least time between a cut and a cue
+LEAST = 0.1  # the same when a line leaves no room for AFTER
+ROOM = 0.05  # the least time between a cue and the line after it
+BEFORE_END = 0.1  # a shot shorter than AFTER and this is too short to hold a cue
+SAME = 0.02  # a time this close before a cut is meant for the shot after it
 AHEAD = 3  # shots looked at after the cue's last one
 MAX_FRAMES = 36
 LATER = (
@@ -483,6 +490,57 @@ def _retime(sc: Scene, e: dict, at: float) -> None:
         e["after"] = next((key for t, key in reversed(sc.lines) if t <= at + 0.02), None)
 
 
+def margin(sc: Scene, e: dict, next_at: float | None) -> float | None:
+    """Where the cue sits so that the movie has cut to its shot when it stops: at least AFTER past the cut. Its own
+    time when it already is, None when there is no room. Arithmetic on the cuts and lines only, and the same again on
+    its own answer."""
+    at = e["at"]
+    starts = shot_starts(sc.pieces)
+
+    def shot_of(t: float) -> int:
+        return max(starts, key=lambda n: (starts[n] <= t + SAME, starts[n]))
+
+    def end_of(n: int) -> float:
+        return min((t for t in starts.values() if t > starts[n] + 1e-6), default=sc.end)
+
+    def roomy(n: int) -> bool:
+        return end_of(n) - starts[n] >= AFTER + BEFORE_END - 1e-6
+
+    def line_at(t: float) -> float | None:
+        """The start of the line that t is in, or less than ROOM before."""
+        return min((a for a, b in sc.spans if a - ROOM + 1e-6 < t < b - 1e-6), default=None)
+
+    n = shot_of(at)
+    cut = starts[n]
+    if at - cut >= AFTER - 1e-6:
+        return at
+    if not roomy(n):
+        n = next((m for m in sorted(e["shots"]) if m > n and roomy(m)), n)
+    if roomy(n):
+        cut = starts[n]
+        new = cut + AFTER
+    else:
+        new = max(at, (cut + end_of(n)) / 2)  # no shot of its own is long enough: the middle
+    if (line := line_at(new)) is not None:
+        new = line - ROOM
+        if new < cut + LEAST - 1e-6 or line_at(new) is not None:
+            new = line
+            for _ in range(2 * len(sc.spans)):
+                if (line := line_at(new)) is None:
+                    break
+                new = cue_time(line, sc.spans, sc.end)[0]  # the first silence after it
+                new = max(new, starts[shot_of(new)] + AFTER)
+            if (
+                line_at(new) is not None
+                or new > sc.limit(e) - 1e-6
+                or new - at > WAIT
+                or (next_at is not None and next_at - new < GAP)
+            ):
+                return None
+    new = round(new, 3)
+    return new if next_at is None or new < next_at - 1e-6 else None
+
+
 def _flags(doc: dict, reworded: set[str], retimed: set[str], early: list[str]) -> list[dict]:
     """The flags without the reasons a change overtook: about a text only when it was reworded, about a time only when
     the time changed."""
@@ -531,9 +589,24 @@ def time_cues(sc: Scene, doc: dict, report: bool) -> list[dict]:
     # from the last cue back: the next cue's time is its new one
     for e in reversed(cues):
         if e["id"] in looked:
-            rows[e["id"]] = _decide(sc, doc, e, looked[e["id"]], next_at, report)
+            row = rows[e["id"]] = _decide(sc, doc, e, looked[e["id"]], next_at, report)
+            _after_cut(sc, e, row, next_at)
         next_at = e["at"]
     return [rows[e["id"]] for e in checked]
+
+
+def _after_cut(sc: Scene, e: dict, row: dict, next_at: float | None) -> None:
+    """The margin, on whatever was decided for the cue (ADR 0145)."""
+    new = margin(sc, e, next_at)
+    if new is None:
+        row["early"] = True
+        if row["outcome"] in ("keep", "moved"):
+            row["outcome"] = "unresolved"
+    elif new != e["at"]:
+        _retime(sc, e, new)
+        row["to"] = e["at"]
+        if row["outcome"] == "keep":
+            row["outcome"] = "margin"
 
 
 def _decide(
@@ -615,11 +688,12 @@ def time_scene(ch: Chapter, data: Path, s: dict, cfg: dict, report: bool, run: C
             to += " (a call failed)" if r.get("failed") else ""
             print(f"{name} {r['id']} {r['outcome']} {r['from']:.2f}{to}", flush=True)
     counts = " ".join(f"{k}={sum(r['outcome'] == k for r in rows)}" for k in dict.fromkeys(
-        ["keep", "moved", "reword" if report else "reworded", "unresolved"]))  # fmt: skip
+        ["keep", "moved", "margin", "reword" if report else "reworded", "unresolved"]))  # fmt: skip
     if not report:
         reworded = {r["id"] for r in rows if r["outcome"] == "reworded"}
         retimed = {r["id"] for r in rows if r["to"] != r["from"]}
-        early = [f"{r['id']} at {r['to']:.2f} s" for r in rows if r["outcome"] == "unresolved"]
+        early = [f"{r['id']} at {r['to']:.2f} s" for r in rows
+                 if r["outcome"] == "unresolved" or r.get("early")]  # fmt: skip
         doc["flags"] = _flags(doc, reworded, retimed, early)
         complete = not any(r.get("failed") for r in rows)
         doc["timing"] = {"version": VERSION, "inputs": inputs_hash(sc, doc), "complete": complete,

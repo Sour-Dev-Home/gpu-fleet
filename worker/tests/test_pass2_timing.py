@@ -63,6 +63,9 @@ class World:
         self.lock = threading.Lock()
         monkeypatch.setattr(shutil, "which", lambda name: name)
         monkeypatch.setattr(subprocess, "run", self.run)
+        self.line = NAME_LINE  # the one spoken line of each scene
+        # where each shot starts: 0.2 s before the round times, so that a cue on one already has its margin
+        self.starts = [max(0.0, SHOT * n - 0.2) for n in range(8)]
 
     # ---- the folder ----
     def scene(self, name, cues, kind="movie", **more):
@@ -71,11 +74,10 @@ class World:
         folder = self.data / name
         (folder / "shots").mkdir(parents=True, exist_ok=True)
         rows = ["shot\tpiece\tstart\tlength\tfile\tsha256"]
-        for n in range(1, 9):
+        ends = [*self.starts[1:], 32.0]
+        for n, (a, z) in enumerate(zip(self.starts, ends, strict=True), 1):
             shutil.copy(self.clip, folder / "shots" / f"{n}.mp4")
-            rows.append(
-                f"{n:03d}\t1\t{start + SHOT * (n - 1):.3f}\t{SHOT:.3f}\tshots/{n}.mp4\t{n:064x}"
-            )
+            rows.append(f"{n:03d}\t1\t{start + a:.3f}\t{z - a:.3f}\tshots/{n}.mp4\t{n:064x}")
             write(folder / "describe" / f"{n:03d}-1.json", {"version": "describe-v1", "input_sha256": f"{n:064x}",
                                                              "text": f"Shot {n} holds a lamp."})  # fmt: skip
         (folder / "manifest.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
@@ -87,8 +89,8 @@ class World:
         ch = self.data / "ch1"
         write(ch / "borders.confirmed.json", {"chapter": "ch1", "scenes": self.scenes})
         write(ch / "lines.json", {"lines": [
-            {"scene": s["scene"], "event": s["event"], "order": 1, "t": s["start"] + NAME_LINE[0],
-             "end": s["start"] + NAME_LINE[1], "score": 0.9} for s in self.scenes]})  # fmt: skip
+            {"scene": s["scene"], "event": s["event"], "order": 1, "t": s["start"] + self.line[0],
+             "end": s["start"] + self.line[1], "score": 0.9} for s in self.scenes]})  # fmt: skip
         write(ch / "names.json", {"chapter": "ch1", "speakers": []})
         write(ch / "bible.json", {"schema": "bible-v1", "chapter": "ch1", "entities": [
             {"id": f"char-0{i}", "kind": "character", "label": label, "full": full, "speaker": who,
@@ -204,10 +206,10 @@ def reword(at, brief="A lamp stands by the door.", full="A lamp stands by the do
 
 # ---- keep and move ----
 def test_a_cue_whose_things_show_within_a_third_of_a_second_is_kept_after_one_look(world):
-    path = world.scene("ch1-s001", [cue(1, 8.0, [3])])
-    world.seen = said(1, 8.2)
+    path = world.scene("ch1-s001", [cue(1, 8.2, [3])])
+    world.seen = said(1, 8.4)
     assert world.timing() == 0
-    assert entry(path, 1)["at"] == 8.0 and entry(path, 1)["silence_after"] == 5.0
+    assert entry(path, 1)["at"] == 8.2 and entry(path, 1)["silence_after"] == 5.0
     assert outcomes(path) == {"silent:1": "keep"}
     assert len(world.looks) == 1
 
@@ -539,9 +541,9 @@ def test_two_looks_agree_on_either_the_seen_or_the_resulting_times(world, seen):
 
 def test_where_frames_are_further_apart_than_the_limit_one_step_still_agrees(world):
     path = world.scene("ch1-s001", [cue(1, 8.0, [3, 4, 5, 6, 7, 8])])  # 24 s: a frame each 0.8 s
-    world.seen = said(1, 9.7, 10.5)
+    world.seen = said(1, 9.5, 10.3)
     assert world.timing() == 0
-    assert outcomes(path) == {"silent:1": "moved"} and 10.4 <= entry(path, 1)["at"] <= 10.6
+    assert outcomes(path) == {"silent:1": "moved"} and 10.2 <= entry(path, 1)["at"] <= 10.4
 
 
 def _agreement(own, later, seen):
@@ -728,3 +730,117 @@ def test_an_in_engine_scene_asked_for_is_a_printed_skip(world, capsys):
     world.scene("ch1-s001", [cue(1, 8.0, [3])], kind="evt")
     assert world.timing("--scene", "ch1-s001") == 0
     assert "ch1-s001 timing: skipped, not a movie" in capsys.readouterr().out
+
+
+# ---- the margin after a cut ----
+# The game cuts a little after our cut times, so a cue on a cut would freeze the movie on the shot before.
+ON_CUTS = [SHOT * n for n in range(8)]
+
+
+@pytest.fixture
+def cuts(world):
+    world.starts = ON_CUTS
+    return world
+
+
+@pytest.mark.parametrize(("at", "new"), [(8.0, 8.2), (8.05, 8.2), (8.25, 8.25)])
+def test_a_cue_sits_at_least_a_fifth_of_a_second_after_its_shots_cut(world, at, new):
+    world.starts = ON_CUTS
+    path = world.scene("ch1-s001", [cue(1, at, [3])])
+    assert world.timing() == 0
+    e = entry(path, 1)
+    assert e["at"] == pytest.approx(new) and not early(path)
+    if new != at:  # silence_after and after follow, as for any move
+        assert e["silence_after"] == pytest.approx(32.0 - new) and e["after"] == "demo_1:1"
+        assert outcomes(path) == {"silent:1": "margin"}
+    else:
+        assert e["silence_after"] == 5.0 and outcomes(path) == {"silent:1": "keep"}
+    assert len(world.looks) == 1  # arithmetic only: no call for the margin
+
+
+@pytest.mark.parametrize(
+    ("line", "new"),
+    [
+        ((8.22, 9.0), 8.17),  # a line starts within 0.05 s of 8.2: just before it
+        ((8.17, 9.0), 8.12),  # the new time would be in the line
+        ((8.12, 9.0), 9.0),  # no room before the line: the silence after it
+    ],
+    ids=["near-line", "in-line", "after-line"],
+)
+def test_a_line_right_after_the_cut_bounds_the_margin(world, line, new):
+    world.line, world.starts = line, ON_CUTS
+    path = world.scene("ch1-s001", [cue(1, 8.0, [3])])
+    assert world.timing() == 0
+    assert entry(path, 1)["at"] == pytest.approx(new) and not early(path)
+
+
+@pytest.mark.parametrize(
+    ("line", "cues"),
+    [
+        ((8.12, 12.5), [cue(1, 8.0, [3])]),  # the line ends past the cue's shots
+        ((8.12, 14.0), [cue(1, 8.0, [3, 4])]),  # more than 5 s later
+        ((8.12, 9.0), [cue(1, 8.0, [3]), cue(2, 9.5, [3])]),  # less than 1 s before the next cue
+    ],
+    ids=["past-shots", "long-wait", "next-cue"],
+)
+def test_a_cue_with_no_room_after_its_cut_stays_and_is_flagged(world, line, cues):
+    world.line, world.starts = line, ON_CUTS
+    path = world.scene("ch1-s001", cues)
+    assert world.timing() == 0
+    assert entry(path, 1)["at"] == 8.0 and outcomes(path)["silent:1"] == "unresolved"
+    assert [r.split()[0] for r in early(path)] == ["silent:1"]
+
+
+def test_the_margin_never_takes_a_cue_up_to_the_next_one(world):
+    world.starts = ON_CUTS
+    path = world.scene("ch1-s001", [cue(1, 8.0, [3]), cue(2, 8.15, [3])])
+    assert world.timing() == 0
+    assert [entry(path, n)["at"] for n in (1, 2)] == [8.0, 8.2]
+    assert [r.split()[0] for r in early(path)] == ["silent:1"]
+
+
+@pytest.mark.parametrize(
+    ("shots", "new"),
+    [([3, 4], 8.45), ([3], 8.125)],
+    ids=["next-own-shot", "middle"],
+)
+def test_a_shot_too_short_for_the_margin(world, shots, new):
+    world.starts = [0.0, 4.0, 8.0, 8.25, 16.0, 20.0, 24.0, 28.0]  # shot 3 lasts 0.25 s
+    path = world.scene("ch1-s001", [cue(1, 8.0, shots)])
+    assert world.timing() == 0
+    assert entry(path, 1)["at"] == pytest.approx(new) and not early(path)
+
+
+def test_a_cue_moved_to_just_after_a_cut_gets_the_margin_too(world):
+    world.starts = ON_CUTS
+    path = world.scene("ch1-s001", [cue(1, 9.0, [3, 4])])
+    world.seen = said(1, 12.0)  # the first frame of shot 4 is 0.12 s after its cut
+    assert world.timing() == 0
+    assert entry(path, 1)["at"] == pytest.approx(12.2) and outcomes(path) == {"silent:1": "moved"}
+
+
+@pytest.mark.parametrize("line", [(5.0, 7.0), (8.22, 9.0), (8.12, 9.0)])
+def test_a_second_run_does_not_move_a_cue_again(world, line):
+    world.line, world.starts = line, ON_CUTS
+    path = world.scene("ch1-s001", [cue(1, 8.0, [3])])
+    assert world.timing() == 0
+    first = entry(path, 1)
+    assert first["at"] != 8.0
+    bare = doc(path)
+    del bare["timing"]  # decided again from the file as it now is
+    write(path, bare)
+    assert world.timing() == 0
+    assert entry(path, 1) == first and outcomes(path) == {"silent:1": "keep"}
+
+
+def test_a_record_from_before_the_margin_is_redone(world, capsys):
+    path = world.scene("ch1-s001", [cue(1, 8.3, [3])])
+    assert world.timing() == 0
+    old = doc(path)
+    assert old["timing"]["version"] == "timing-v2"
+    old["timing"]["version"] = "timing-v1"
+    write(path, old)
+    capsys.readouterr()
+    assert world.timing() == 0
+    assert "cached" not in capsys.readouterr().out
+    assert doc(path)["timing"]["version"] == "timing-v2"
