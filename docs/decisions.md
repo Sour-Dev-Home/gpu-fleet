@@ -556,7 +556,7 @@ named in the entry.
 - **Where may pass 2 send frames and dialogue?** Chosen: only to a local model host, checked against an allow-list of
   local host forms, unless `--allow-remote-model` is given. Give up: bare LAN names and IPv6-only hosts need the flag.
   Rejected: no check, and resolving the name to an address. [0082](adr/0082-pass2-model-url-local-hosts-only.md)
-- **Do descriptions go to Anthropic?** Chosen: six exceptions, all through Claude Code on the subscription: Sonnet
+- **Do descriptions go to Anthropic?** Chosen: only these exceptions, all through Claude Code on the subscription: Sonnet
   writes shot descriptions from frames (0104), writes pass 2 one call per scene (0106), matches the cast with a movie
   scene's shot descriptions (0112), times movie cues from frames and the cue's text (0145, Proposed), checks them before
   export from the same kinds of thing, and compares a movie scene's old and new cue texts for lost details (both 0146,
