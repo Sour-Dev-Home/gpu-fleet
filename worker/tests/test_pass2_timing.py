@@ -858,6 +858,37 @@ def test_the_new_time_is_never_rounded_back_over_a_cuts_margin_or_into_a_line(cu
 
 
 @pytest.mark.parametrize(
+    ("cut", "lines", "least"),
+    [
+        (8.0, [(7.5, 8.1504), (8.2004, 9.0)], 8.1504),
+        (8.0004, [(8.1505, 9.0)], 8.0004 + timing.LEAST),
+    ],
+    ids=["into-the-line-before", "under-the-least-after-the-cut"],
+)
+def test_rounding_away_from_a_line_ahead_keeps_clear_of_what_is_behind(cut, lines, least):
+    pieces = [
+        timing.Piece(1, 0.0, cut, Path(), "x", 1),
+        timing.Piece(2, cut, 6.0, Path(), "x", 1),
+    ]
+    sc = timing.Scene(None, None, "s", {}, None, cut + 6.0, lines, [], pieces, set(), 0, None)
+    new = timing.margin(sc, {"id": "silent:1", "at": cut, "shots": [2]}, None)
+    assert least - 1e-6 <= new < least + 0.0011
+    assert timing.margin(sc, {"id": "silent:1", "at": new, "shots": [2]}, None) == new
+
+
+def test_a_time_that_lands_just_before_a_cut_is_not_moved_again():
+    # 0.7 + 0.2 is a hair under 0.9, which is as close to the cut at 0.92 as counts for the shot after it
+    starts = [0.0, 0.3, 0.4, 0.7, 0.92]
+    pieces = [timing.Piece(n, a, z - a, Path(), "x", 1)
+              for n, (a, z) in enumerate(zip(starts, [*starts[1:], 1.99], strict=True), 1)]  # fmt: skip
+    sc = timing.Scene(None, None, "s", {}, None, 1.99, [(0.3, 0.801)], [], pieces, set(), 0, None)
+    own = [2, 3, 4, 5]
+    new = timing.margin(sc, {"id": "silent:1", "at": 0.3, "shots": own}, None)
+    assert new is not None
+    assert timing.margin(sc, {"id": "silent:1", "at": new, "shots": own}, None) == new
+
+
+@pytest.mark.parametrize(
     ("cut", "cues"),
     [
         (16.0, [cue(1, 8.0, [3, 4])]),  # more than 5 s later
@@ -924,17 +955,33 @@ def rules_hold(sc, at):
     if at - cut >= timing.AFTER - 1e-6:
         return True
     if at - cut >= timing.LEAST - 1e-6 and any(
-        a - timing.ROOM - 1e-6 <= at < a and a - cut < timing.AFTER + timing.ROOM
+        a - timing.ROOM - 0.001 <= at < a and a - cut < timing.AFTER + timing.ROOM
         for a, _ in sc.spans
     ):
         return True
     return end - cut < timing.AFTER + timing.BEFORE_END and at >= (cut + end) / 2 - timing.SAME
 
 
-def test_the_margin_gives_the_same_answer_twice_over_many_layouts():
+def finer(rng, pieces, spans):
+    """As the segmenter writes them: cuts on whole milliseconds, line times on none. The order stays."""
+    starts = [0.0] + [round(p.start + rng.randint(0, 9) / 1000, 3) for p in pieces[1:]]
+    end = pieces[-1].start + pieces[-1].length
+    pieces = [timing.Piece(n, a, z - a, Path(), "x", 1)
+              for n, (a, z) in enumerate(zip(starts, [*starts[1:], end], strict=True), 1)]  # fmt: skip
+    edges = [t + rng.uniform(0, 0.0045) + 0.005 * (k % 2 == 0) for s in spans for k, t in enumerate(s)]  # fmt: skip
+    return pieces, list(zip(edges[::2], edges[1::2], strict=True))
+
+
+@pytest.mark.parametrize("fine", [False, True], ids=["hundredths", "finer"])
+def test_the_margin_gives_the_same_answer_twice_over_many_layouts(fine):
     rng = random.Random(145)
     for number in range(4000):
         pieces, spans, end, cues = layout(rng)
+        if fine:
+            pieces, spans = finer(rng, pieces, spans)
+            cues = [
+                e for e in cues if not any(a <= e["at"] < b for a, b in spans)
+            ]  # as layout does
         sc = timing.Scene(None, None, "s", {}, None, end, spans, [], pieces, set(), 0, None)
 
         def pass_over(entries, sc=sc):

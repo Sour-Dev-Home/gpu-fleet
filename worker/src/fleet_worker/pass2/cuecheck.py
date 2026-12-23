@@ -240,7 +240,7 @@ def judge_cues(cues: list[Cue], kept: Answers, run: Callable) -> list[tuple[str,
 def _previous(path: Path) -> dict:
     try:
         got = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return got if isinstance(got, dict) else {}
 
@@ -249,7 +249,11 @@ def _old_texts(folder: Path, cues: list[dict]) -> list[dict] | None:
     """The last exported card's texts, when the new short texts differ from them. A damaged file counts as none."""
     old = _previous(folder / EXPORTED).get("cues")
     if not isinstance(old, list) or not all(
-        isinstance(e, dict) and {"id", "at", "brief"} <= e.keys() for e in old
+        isinstance(e, dict)
+        and "at" in e
+        and isinstance(e.get("id"), str)
+        and isinstance(e.get("brief"), str)
+        for e in old
     ):
         return None
     if not old or [(e["id"], e["brief"]) for e in old] == [(e["id"], e["brief"]) for e in cues]:
@@ -273,7 +277,8 @@ def dropped(folder: Path, name: str, old: list[dict], cues: list[dict], run: Cal
 
     def sound(things: object) -> bool:
         return isinstance(things, list) and all(
-            isinstance(t, dict) and t.get("old_id") in ids for t in things
+            isinstance(t, dict) and isinstance(t.get("old_id"), str) and t["old_id"] in ids
+            for t in things
         )
 
     things = kept.get("things")
@@ -310,6 +315,12 @@ def check_scene(ch: Chapter, data: Path, s: dict, cfg: dict, run: Callable) -> b
     if cues is None:
         print(f"{name} check: skipped, no scene card (run fleet-review export first)", flush=True)
         return False
+    # a warning only: a pause within the line can be the right place, and only the maintainer hears that. Before the
+    # judge, which the usage limit can stop.
+    for cue_id in inside_a_line(
+        cues, [(x["t"] - start, x["end"] - start) for x in ch.lines if x["scene"] == name]
+    ):
+        print(f"{name} {cue_id} warning: stops the movie inside a spoken line", flush=True)
     shots = own_shots(folder)
     n = int(cfg["script_run_words"])
     runs = script_runs([r["text"] for r in ch.rows if isinstance(r.get("text"), str)], n)
@@ -335,11 +346,6 @@ def check_scene(ch: Chapter, data: Path, s: dict, cfg: dict, run: Callable) -> b
             why = f" {r['reason']}" if "reason" in r else ""
             mine = " (accepted)" if r["sha256"] in accepted else ""
             print(f"{name} {r['id']} {r['verdict']}{why}{mine}", flush=True)
-    # a warning only: a pause within the line can be the right place, and only the maintainer hears that
-    for cue_id in inside_a_line(
-        cues, [(x["t"] - start, x["end"] - start) for x in ch.lines if x["scene"] == name]
-    ):
-        print(f"{name} {cue_id} warning: stops the movie inside a spoken line", flush=True)
     counts = " ".join(f"{k}={sum(r['verdict'] == k for r in rows)}" for k in ("pass", "fail", "unchecked"))  # fmt: skip
     print(f"{name} check: done {counts}", flush=True)
     if old and dropped(folder, name, old, cues, run):

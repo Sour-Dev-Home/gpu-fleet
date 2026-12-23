@@ -315,6 +315,18 @@ def test_only_the_scenes_own_lines_count(world, capsys):
     assert "warning" not in capsys.readouterr().out
 
 
+def test_a_cue_at_a_line_edge_that_is_not_a_whole_millisecond_is_outside_it():
+    cues = [cue(1, 8.0, [3], importance="essential"), cue(2, 10.0, [3], importance="essential")]
+    assert cuecheck.inside_a_line(cues, [(7.9996, 10.0004)]) == []
+
+
+def test_the_warning_is_given_when_the_usage_limit_stops_the_scene(world, capsys):
+    world.line, world.limit_on = (8.0, 10.0), brief(1)
+    world.scene("ch1-s001", [cue(1, 9.0, [3], importance="essential")])
+    assert world.check() == 3
+    assert "ch1-s001 silent:1 warning" in capsys.readouterr().out
+
+
 # ---- the maintainer's word ----
 def test_a_failed_cue_can_be_accepted_and_the_acceptance_outlasts_a_rerun(world):
     world.scene("ch1-s001", [cue(1, 8.5, [3])])
@@ -404,19 +416,30 @@ def test_a_changed_card_gets_one_call_for_what_it_dropped(world, capsys):
     assert len(world.dropped) == 1
 
 
-def test_a_damaged_file_of_old_texts_does_not_stop_the_check(world):
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"cues": [{"id": "silent:1", "at": 8.5}]}',
+        '{"cues": [{"id": ["x"], "at": 8.5, "brief": "An old lamp."}]}',
+        '{"cues": [{"id": "silent:1", "at": 8.5, "brief": ["An old lamp."]}]}',
+        "[" * 200_000,
+    ],
+    ids=["no-text", "id-not-text", "brief-not-text", "nested-too-deep"],
+)
+def test_a_damaged_file_of_old_texts_does_not_stop_the_check(world, text):
     world.scene("ch1-s001", [cue(1, 8.5, [3])])
-    write(world.data / "ch1-s001" / "cue-exported.json", {"cues": [{"id": "silent:1", "at": 8.5}]})
+    (world.data / "ch1-s001" / "cue-exported.json").write_text(text, encoding="utf-8")
     assert world.check() == 0
     assert verdicts(world) == {"silent:1": "pass"} and not world.dropped
 
 
-def test_a_damaged_kept_comparison_is_made_again(world):
+@pytest.mark.parametrize("things", [{}, {"things": [{"old_id": ["x"]}]}], ids=["none", "id-not-text"])  # fmt: skip
+def test_a_damaged_kept_comparison_is_made_again(world, things):
     world.scene("ch1-s001", [cue(1, 8.5, [3])])
     exported(world, "ch1-s001", [("silent:1", "An old lamp stands there.")])
     assert world.check() == 0
     path = world.data / "ch1-s001" / "cue-dropped.json"
-    write(path, {"key": doc(path)["key"]})
+    write(path, {"key": doc(path)["key"]} | things)
     assert world.check() == 0
     assert len(world.dropped) == 2 and "dropped" not in result(world)
 

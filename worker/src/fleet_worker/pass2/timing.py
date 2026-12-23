@@ -522,7 +522,8 @@ def margin(sc: Scene, e: dict, next_at: float | None) -> float | None:
     starts = shot_starts(sc.pieces)
 
     def shot_of(t: float) -> int:
-        return max(starts, key=lambda n: (starts[n] <= t + SAME, starts[n]))
+        # with a tolerance: a sum a hair under its whole millisecond is in the same shot as the rounded time
+        return max(starts, key=lambda n: (starts[n] <= t + SAME + 1e-6, starts[n]))
 
     def end_of(n: int) -> float:
         return min((t for t in starts.values() if t > starts[n] + 1e-6), default=sc.end)
@@ -573,9 +574,12 @@ def margin(sc: Scene, e: dict, next_at: float | None) -> float | None:
             ):
                 return None
     # to whole milliseconds, away from what it keeps clear of: a cut or a line's end before it, else a line's start or
-    # a cut after it
+    # a cut after it, unless down is then into the line before it or under LEAST after its cut
+    down, up = (math.floor(new * 1000 + 1e-6) / 1000, math.ceil(new * 1000 - 1e-6) / 1000)
     after = not early_in_shot(new) and line_at(new) is None
-    new = (math.ceil(new * 1000 - 1e-6) if after else math.floor(new * 1000 + 1e-6)) / 1000
+    into_line = any(a < down < b - 1e-6 and new >= b - 1e-6 for a, b in sc.spans)
+    least = starts[shot_of(new)] + LEAST - 1e-6
+    new = up if after or into_line or down < least <= new else down
     return new if next_at is None or new < next_at - 1e-6 else None
 
 

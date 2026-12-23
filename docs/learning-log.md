@@ -2385,9 +2385,12 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   time only, 9 reworded, 3 left flagged for the maintainer. One cue is under 0.2 s after its cut (0.15 s). A second run
   changed nothing.
 - **Two lock tests failed in two full runs and passed alone.** The local run splits the script tests into two parallel
-  lanes, and the installer tests in both lanes take the same lock for the whole Windows user. They now share one lane.
+  lanes, and the installer tests in both lanes take the same lock for the whole Windows user. They now share one lane (in a local runner script that is not in the repo; `scripts/check.sh` has no lanes).
   Lesson: the same failure twice is a cause, not bad luck.
 - **Failure: the check looked at the picture and not at the speech.** A cue added by hand stops the movie inside a spoken
   line; it was put in a pause on purpose, but nothing said so to the maintainer before the save, and the session that
   installs the cards found it. The check now warns about an essential cue inside a line: 1 of 72 in chapter 1's movies.
+- **What a second review found:** the seeded test's layouts are on whole hundredths of a second, so it could not see two
+  rounding faults (a time rounded back into the line before it, and one a float's hair from a cut that moved again on a
+  second run). Lesson: a generated test only covers the grid it is generated on.
 - **Not done yet:** the margin has not been heard in the game.
