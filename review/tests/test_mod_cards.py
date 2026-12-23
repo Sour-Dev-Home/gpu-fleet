@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from fleet_review import cli, export, pipeline_state
 from fleet_review.runner import Runner
+from test_cue_gate import checked
 from test_pass2review import DOC
 
 GOLDEN = Path(__file__).parent / "golden" / "pass2v2"
@@ -46,6 +47,11 @@ def test_two_scenes_of_one_event_get_no_card(tmp_path):
         "b": ("ch1", "demo_001", "movie"),
         "c": ("ch1", "demo_002", "movie"),
     }
+    (tmp_path / "ch1").mkdir()
+    (tmp_path / "ch1" / "borders.confirmed.json").write_text(
+        json.dumps({"scenes": [{"scene": "c", "start": 0.0}]}), encoding="utf-8"
+    )
+    checked(tmp_path, scene="c")  # a movie's card needs its cue check (ADR 0146)
     good, bad = export.mod_cards(tmp_path, {"a": MOVIE, "b": "pass 2 not reviewed", "c": MOVIE}, where)  # fmt: skip
     assert list(good) == ["c"]  # b has no card yet, but would overwrite a's once it does
     assert bad == {"a": "demo_001 is also the event of b"}

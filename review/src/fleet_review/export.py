@@ -1,5 +1,7 @@
 """The effective state as files the pipeline reads (spec section 1). The pipeline never opens the database."""
 
+import csv
+import hashlib
 import json
 import os
 import re
@@ -153,6 +155,75 @@ def mod_card(card: dict, event: str) -> dict:
     return {**card, "scene": event, "entries": entries}
 
 
+NOT_CHECKED = "cues not checked"  # fleet-pass2 check, ADR 0146
+CHECK = "cue-check.json"  # <scene>/: what that check found (fleet_worker.pass2.cuecheck writes it)
+EXPORTED = "cue-exported.json"  # <scene>/: the last exported card's texts, for the check to say what a new one dropped
+
+
+def _cue_hash(e: dict) -> str:
+    """One cue as it was checked: its id, time and short text. The same in fleet_worker.pass2.cuecheck."""
+    said = json.dumps([e["id"], e["at"], e["brief"]], ensure_ascii=False)
+    return hashlib.sha256(said.encode("utf-8")).hexdigest()
+
+
+def _footage_hash(folder: Path, start: float) -> str:
+    """The scene's start and every piece of its manifest. The same in fleet_worker.pass2.cuecheck."""
+    with (folder / "manifest.tsv").open(encoding="utf-8", newline="") as f:
+        rows = sorted(
+            [int(r["shot"]), int(r["piece"]), r["start"], r["length"], r["sha256"]]
+            for r in csv.DictReader(f, delimiter="\t")
+        )
+    return hashlib.sha256(json.dumps([f"{start:.3f}", rows]).encode("utf-8")).hexdigest()
+
+
+def _cues(card: dict) -> list[dict]:
+    """A movie card's cues, as the review has them (silent) or as the mod does (cue)."""
+    return [e for e in card["entries"] if e.get("type") in ("silent", "cue")]
+
+
+def unchecked(data: Path, chapter: str, scene: str, card: dict) -> str | None:
+    """Why this movie card may not go to the mod (ADR 0146): no check of exactly these cues on this footage, or a cue
+    that failed it and the maintainer has not accepted. None when it may."""
+    cues = _cues(card)
+    if not cues:
+        return None
+    try:
+        got = json.loads((data / scene / CHECK).read_text(encoding="utf-8"))
+        confirmed = json.loads((data / chapter / "borders.confirmed.json").read_text("utf-8"))
+        start = next(s["start"] for s in confirmed["scenes"] if s["scene"] == scene)
+        hashes = [_cue_hash(e) for e in cues]
+        if got["cues_sha256"] != hashlib.sha256(
+            json.dumps(hashes).encode("utf-8")
+        ).hexdigest() or got["footage_sha256"] != _footage_hash(data / scene, start):
+            return NOT_CHECKED
+        verdicts = {r["sha256"]: r["verdict"] for r in got["cues"]}
+        accepted = set(got.get("accepted", []))
+        open_ = [(e["id"], verdicts.get(h)) for e, h in zip(cues, hashes, strict=True)
+                 if verdicts.get(h) != "pass" and h not in accepted]  # fmt: skip
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
+        return NOT_CHECKED
+    if failed := [i for i, verdict in open_ if verdict == "fail"]:
+        return f"cue check failed: {', '.join(failed)}"
+    return f"{NOT_CHECKED}: {', '.join(i for i, _ in open_)}" if open_ else None
+
+
+def _keep_texts(data: Path, scene: str, card: dict) -> None:
+    texts = [{k: e.get(k) for k in ("id", "at", "brief", "full")} for e in _cues(card)]
+    _write_atomic(data / scene / EXPORTED, json.dumps({"cues": texts}, indent=1, ensure_ascii=False))  # fmt: skip
+
+
+def _keep_old_texts(data: Path, scene: str, path: Path) -> None:
+    """A card in the mod's folder from before texts were kept: keep them before it is removed."""
+    if (data / scene / EXPORTED).exists() or not (data / scene).is_dir():
+        return
+    try:
+        old = json.loads(path.read_text(encoding="utf-8"))
+        if old.get("kind") == "movie":
+            _keep_texts(data, scene, old)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass  # no card there, or not one
+
+
 def mod_cards(
     data: Path, cards: dict[str, dict | str], borders: dict[str, tuple[str, str, str]]
 ) -> tuple[dict[str, tuple[Path, dict]], dict[str, str]]:
@@ -174,6 +245,8 @@ def mod_cards(
             )
         elif card["kind"] != kind:
             bad[scene] = f"its texts are for a {card['kind']} scene, the scene is {kind}"
+        elif card["kind"] == "movie" and (why := unchecked(data, chapter, scene, card)):
+            bad[scene] = why
         else:
             good[scene] = (data / chapter / MOD / event / "scene-card.json", mod_card(card, event))
     return good, bad
@@ -239,10 +312,15 @@ def export(data: Path, store: Store) -> list[Path]:
         elif card != NOT_REVIEWED:
             print(f"{name}: scene card refused: {card}")
     good, bad = mod_cards(data, cards, {n: (v.borders.chapter, v.borders.event, v.borders.kind) for n, v in views.items()})  # fmt: skip
-    for out, card in good.values():
+    for name, (out, card) in good.items():
         out.parent.mkdir(parents=True, exist_ok=True)
         _write_atomic(out, json.dumps(card, indent=1, ensure_ascii=False))
         written.append(out)
+        if card["kind"] == "movie" and (data / name).is_dir():
+            _keep_texts(data, name, card)
+    for name in bad:
+        v = views[name]
+        _keep_old_texts(data, name, data / v.borders.chapter / MOD / (v.borders.event or "") / "scene-card.json")  # fmt: skip
     for name, why in bad.items():
         print(f"{name}: no card for the mod: {why}")
     for old in outdated(data, good):

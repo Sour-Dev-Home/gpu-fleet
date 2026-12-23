@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import bible, leftovers, listen, pass2review, pass2rules
-from .export import _scene_card_for, mod_cards, outdated, seen_blocks
+from .export import NOT_CHECKED, _scene_card_for, mod_cards, outdated, seen_blocks
 from .runner import PASS1, SCENE, Runner, _rows, check_chapter
 from .security import inside
 from .sources import SourceError, load_scenes
@@ -392,6 +392,12 @@ def facts(
     old = [p.parent.name for p in outdated(data, good, chapter)]
     if old:
         notes.append(f"Export removes outdated cards from the mod's folder: {', '.join(old)}.")
+    if unseen := [s for s, reason in bad.items() if reason.startswith(NOT_CHECKED)]:
+        only = "".join(
+            f" --scene {s}" for s in unseen
+        )  # last, so that the note ends where the command does
+        notes.append("Export, check, then export again. To check, run: "
+                     f"fleet-pass2 check --data <data> --chapter {chapter} --table <table>{only}")  # fmt: skip
     fact = _sum(flags(same))
     out["export"] = replace(fact, total=fact.total + len(old), note=" ".join(notes) or None)
     return out
