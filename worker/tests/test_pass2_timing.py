@@ -888,6 +888,47 @@ def test_a_time_that_lands_just_before_a_cut_is_not_moved_again():
     assert timing.margin(sc, {"id": "silent:1", "at": new, "shots": own}, None) == new
 
 
+def scene_of(starts, end, lines):
+    pieces = [timing.Piece(n, a, z - a, Path(), "x", 1)
+              for n, (a, z) in enumerate(zip(starts, [*starts[1:], end], strict=True), 1)]  # fmt: skip
+    return timing.Scene(None, None, "s", {}, None, end, lines, [], pieces, set(), 0, None)
+
+
+def test_a_time_rounded_up_into_the_next_shot_gets_that_shots_margin():
+    # the line ends at 8.9796; 8.98 is as close to the cut at 9.0 as counts for the shot after it
+    sc = scene_of([0.0, 8.0, 9.0], 20.0, [(8.12, 8.9796)])
+    new = timing.margin(sc, {"id": "silent:1", "at": 8.0, "shots": [2, 3]}, None)
+    assert new == pytest.approx(9.2)
+    assert timing.margin(sc, {"id": "silent:1", "at": new, "shots": [2, 3]}, None) == new
+
+
+@pytest.mark.parametrize(("end", "at"), [(10.0004, 10.001), (10.0006, 10.001), (10.0, 10.0)])
+def test_a_new_time_is_never_rounded_back_into_the_line_it_was_moved_past(end, at):
+    e = {"id": "silent:1", "at": 8.2, "shots": [2]}
+    timing._retime(scene_of([0.0, 8.0], 20.0, [(8.5, end)]), e, end)
+    assert e["at"] == at
+
+
+def test_rounding_ahead_of_a_line_keeps_the_room_before_it():
+    sc = scene_of([0.0, 8.0], 20.0, [(8.2004, 9.0)])
+    new = timing.margin(sc, {"id": "silent:1", "at": 8.0, "shots": [2]}, None)
+    assert new == pytest.approx(8.15)  # 8.1504 rounded up would leave under ROOM
+
+
+@pytest.mark.parametrize("damage", [[], [[True, "x", "soon"]], [["yes", "x", 10.0]], 5], ids=json.dumps)  # fmt: skip
+def test_a_damaged_kept_look_is_asked_again(world, damage):
+    path = world.scene("ch1-s001", [cue(1, 8.0, [3])])
+    world.seen = said(1, 10.0)
+    before = path.read_bytes()
+    assert world.timing() == 0
+    done, asked = doc(path), len(world.looks)
+    side = path.parent / "timing-looks.json"
+    write(side, {"looks": dict.fromkeys(doc(side)["looks"], damage)})
+    path.write_bytes(before)
+    assert world.timing() == 0
+    assert len(world.looks) == 2 * asked and doc(path) == done
+
+
 @pytest.mark.parametrize(
     ("cut", "cues"),
     [

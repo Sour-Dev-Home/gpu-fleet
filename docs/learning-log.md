@@ -2393,4 +2393,17 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
 - **What a second review found:** the seeded test's layouts are on whole hundredths of a second, so it could not see two
   rounding faults (a time rounded back into the line before it, and one a float's hair from a cut that moved again on a
   second run). Lesson: a generated test only covers the grid it is generated on.
+- **The timing step on the other two movies** (2026-12-23; `--report` on copies of ch1-s003 and s007 as they were before
+  the hand corrections, 35 cues): 32 got exactly the time the maintainer later saved, and one was 0.05 s off. The other
+  two were saved 0.75 s and 0.52 s later than the step put them: it asked to reword the first, and gave the second only
+  its margin. The four movies have now all been through it at least once.
+- **Failure: correcting a scene's file by hand left its old draft in the scene editor**, still called "in use". One edit,
+  Save and Use there would bring the old wording and times back. Found by reading the code for a design note
+  (`docs/superpowers/specs/2026-12-23-corrected-scenes-in-the-editor-design.md`), which proposes the guard. Lesson: a
+  script that writes a file a page also writes must leave the page's copy right too.
+- **What a third review found:** the second round guarded two of the four files the check reads back. In the other two, a
+  damaged kept answer (an empty list) counted as a pass without asking the judge, and a damaged result crashed
+  `--accept`. Two more rounding faults, each under a thousandth of a second or 2 in 55,216 generated cases, are fixed
+  too. Lesson: fix a kind of fault everywhere it can occur, not only where it was reported; and what is read back must
+  pass the same test as when it was first accepted.
 - **Not done yet:** the margin has not been heard in the game.

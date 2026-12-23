@@ -323,17 +323,28 @@ class Kept:
         self.path, self.write, self.lock = path, write, threading.Lock()
         try:
             looks = json.loads(path.read_text(encoding="utf-8"))["looks"]
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             looks = None
         self.looks: dict = looks if isinstance(looks, dict) else {}
+
+    @staticmethod
+    def sound(things: list) -> bool:
+        """Whether these could be an accepted answer: a damaged one is asked again."""
+        return any(t.short for t in things) and all(
+            isinstance(t.short, bool)
+            and isinstance(t.what, str)
+            and (t.at is None or type(t.at) in (int, float))
+            for t in things
+        )
 
     def get(self, key: str) -> list[Thing] | None:
         with self.lock:
             rows = self.looks.get(key)
         try:
-            return None if rows is None else [self.row(*r) for r in rows]
-        except TypeError:
+            things = [self.row(*r) for r in rows]
+        except TypeError:  # None: not kept
             return None
+        return things if self.sound(things) else None
 
     def put(self, key: str, things: list[Thing]) -> None:
         with self.lock:
@@ -508,6 +519,8 @@ def inputs_hash(sc: Scene, doc: dict) -> str:
 def _retime(sc: Scene, e: dict, at: float) -> None:
     """The new time, and the fields that follow it: only those the entry already has."""
     e["at"] = round(at, 3)
+    if any(a < e["at"] < b - 1e-6 and at >= b - 1e-6 for a, b in sc.spans):
+        e["at"] = math.ceil(at * 1000 - 1e-6) / 1000  # not back into the line it was moved past
     if "silence_after" in e:
         e["silence_after"] = round(cue_time(at, sc.spans, sc.end)[1], 2)
     if "after" in e:
@@ -579,7 +592,9 @@ def margin(sc: Scene, e: dict, next_at: float | None) -> float | None:
     after = not early_in_shot(new) and line_at(new) is None
     into_line = any(a < down < b - 1e-6 and new >= b - 1e-6 for a, b in sc.spans)
     least = starts[shot_of(new)] + LEAST - 1e-6
-    new = up if after or into_line or down < least <= new else down
+    raw, new = new, up if after or into_line or down < least <= new else down
+    if starts[shot_of(new)] > starts[shot_of(raw)]:  # rounded into the next shot: its margin counts
+        return margin(sc, e | {"at": new}, next_at)
     return new if next_at is None or new < next_at - 1e-6 else None
 
 

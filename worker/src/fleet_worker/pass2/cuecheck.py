@@ -117,6 +117,16 @@ def _fails(things: list[Seen]) -> bool:
 class Answers(Kept):
     row = Seen
 
+    @staticmethod
+    def sound(things: list) -> bool:
+        """As `_things` accepts them: an empty or odd kept answer would otherwise count as a pass."""
+        return bool(things) and all(
+            isinstance(t.what, str)
+            and t.seen in ("now", "partly", "earlier", "no")
+            and (isinstance(t.before, bool) if t.seen == "partly" else t.before is None)
+            for t in things
+        )
+
 
 @dataclasses.dataclass
 class Cue:
@@ -245,6 +255,33 @@ def _previous(path: Path) -> dict:
     return got if isinstance(got, dict) else {}
 
 
+def _last_result(folder: Path) -> dict:
+    """The last check's result; a damaged one counts as none, its acceptances too."""
+    got = _previous(folder / RESULT)
+    cues, accepted = got.get("cues"), got.get("accepted", [])
+    if (
+        not isinstance(cues, list)
+        or not all(
+            isinstance(r, dict)
+            and all(isinstance(r.get(k), str) for k in ("id", "verdict", "sha256"))
+            for r in cues
+        )
+        or not isinstance(accepted, list)
+        or not all(isinstance(h, str) for h in accepted)
+    ):
+        return {}
+    return got
+
+
+def _writable(rows: list[dict]) -> bool:
+    """JSON can hold half a character (a lone surrogate), which no file or prompt can."""
+    try:
+        json.dumps(rows, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _old_texts(folder: Path, cues: list[dict]) -> list[dict] | None:
     """The last exported card's texts, when the new short texts differ from them. A damaged file counts as none."""
     old = _previous(folder / EXPORTED).get("cues")
@@ -255,6 +292,8 @@ def _old_texts(folder: Path, cues: list[dict]) -> list[dict] | None:
         and isinstance(e.get("brief"), str)
         for e in old
     ):
+        return None
+    if not _writable(old):
         return None
     if not old or [(e["id"], e["brief"]) for e in old] == [(e["id"], e["brief"]) for e in cues]:
         return None
@@ -334,7 +373,7 @@ def check_scene(ch: Chapter, data: Path, s: dict, cfg: dict, run: Callable) -> b
             | ({"reason": reason} if reason else {})
             for e, h, (verdict, reason) in zip(cues, hashes, found, strict=True)]  # fmt: skip
     # an acceptance was given on these frames: it goes with them
-    before = _previous(folder / RESULT)
+    before = _last_result(folder)
     accepted = before.get("accepted", []) if before.get("footage_sha256") == footage else []
     result = {"version": JUDGE, "cues_sha256": cues_hash(hashes), "footage_sha256": footage,
               "cues": rows, "accepted": accepted}  # fmt: skip
@@ -402,7 +441,7 @@ def accept(data: Path, what: str) -> int:
     ADR 0144)."""
     scene, _, cue_id = what.partition(":")
     folder = data / scene
-    result = _previous(folder / RESULT)
+    result = _last_result(folder)
     row = next((r for r in result.get("cues", []) if r["id"] == cue_id), None)
     now = next((e for e in card_cues(folder) or [] if e["id"] == cue_id), None)
     if (row is None or row["verdict"] != "fail" or now is None

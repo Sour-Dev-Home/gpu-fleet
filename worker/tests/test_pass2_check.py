@@ -387,6 +387,61 @@ def test_only_a_failed_cue_as_it_was_checked_can_be_accepted(world, why):
     assert not path.exists() or not doc(path)["accepted"]
 
 
+@pytest.mark.parametrize(
+    "kept",
+    [
+        [],
+        5,
+        ["now"],
+        [["a hidden lantern", "bogus", None]],
+        [["a hidden lantern", ["now"], None]],
+        [["a hidden lantern", "partly", "yes"]],
+        [[5, "now", None]],
+    ],
+    ids=["empty", "number", "not-rows", "seen", "seen-list", "before", "what"],
+)
+def test_a_damaged_kept_answer_is_asked_again_and_never_a_pass(world, kept):
+    world.scene("ch1-s001", [cue(1, 8.5, [3])])
+    world.judged = {brief(1): [[("no", None)]]}
+    assert world.check() == 0
+    path = world.data / "ch1-s001" / "cue-check-answers.json"
+    write(path, {"looks": dict.fromkeys(doc(path)["looks"], kept)})
+    assert world.check() == 0
+    assert len(world.calls) == 4 and verdicts(world) == {"silent:1": "fail"}
+
+
+def test_a_file_of_kept_answers_nested_too_deep_counts_as_none(world):
+    world.scene("ch1-s001", [cue(1, 8.5, [3])])
+    (world.data / "ch1-s001" / "cue-check-answers.json").write_text("[" * 200_000, encoding="utf-8")
+    assert world.check() == 0
+    assert verdicts(world) == {"silent:1": "pass"}
+
+
+DAMAGED = [
+    {"cues": 5},
+    {"cues": [5]},
+    {"cues": [{}]},
+    {"cues": [{"id": "silent:1"}]},
+    {"cues": [{"id": "silent:1", "verdict": "fail", "sha256": ["x"]}]},
+    {"accepted": 5},
+    {"accepted": None},
+    {"accepted": [["x"]]},
+]
+
+
+@pytest.mark.parametrize("damage", DAMAGED, ids=json.dumps)
+def test_a_damaged_result_accepts_nothing_and_is_made_again(world, damage):
+    world.scene("ch1-s001", [cue(1, 8.5, [3])])
+    world.judged = {brief(1): [[("no", None)]]}
+    assert world.check() == 0
+    path = world.data / "ch1-s001" / "cue-check.json"
+    good = doc(path)
+    write(path, good | damage)
+    assert world.accept("ch1-s001:silent:1") == 1
+    assert world.check() == 0
+    assert doc(path) == good
+
+
 def test_check_needs_a_chapter_and_a_table(world, capsys):
     assert cli.main(["check", "--data", str(world.data)]) == 2
     assert "--chapter" in capsys.readouterr().err
@@ -422,9 +477,18 @@ def test_a_changed_card_gets_one_call_for_what_it_dropped(world, capsys):
         '{"cues": [{"id": "silent:1", "at": 8.5}]}',
         '{"cues": [{"id": ["x"], "at": 8.5, "brief": "An old lamp."}]}',
         '{"cues": [{"id": "silent:1", "at": 8.5, "brief": ["An old lamp."]}]}',
+        '{"cues": [{"id": "silent:1", "at": 8.5, "brief": "\\ud800"}]}',
+        '{"cues": [{"id": "silent:1", "at": 8.5, "brief": "An old lamp.", "full": "\\ud800"}]}',
         "[" * 200_000,
     ],
-    ids=["no-text", "id-not-text", "brief-not-text", "nested-too-deep"],
+    ids=[
+        "no-text",
+        "id-not-text",
+        "brief-not-text",
+        "half-a-character",
+        "in-the-long-text",
+        "nested-too-deep",
+    ],
 )
 def test_a_damaged_file_of_old_texts_does_not_stop_the_check(world, text):
     world.scene("ch1-s001", [cue(1, 8.5, [3])])
