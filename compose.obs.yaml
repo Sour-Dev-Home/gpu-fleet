@@ -9,7 +9,7 @@ services:
   lgtm:
     # Collector, Prometheus, Loki, Tempo, Pyroscope and Grafana in one image: built for development
     # and demos, not production (docs/research/phase-3b.md). 3.8 GB; runs as root, so it stays local.
-    image: grafana/otel-lgtm:0.41.1@sha256:1b852b77d7bcadb7699bfe7c78a51d059dff85168de674728cf7abf4474645e5
+    image: grafana/otel-lgtm:0.43.0@sha256:6e5adca86c16a083ab3b0b64a2b023e0edf2ab4aafd2135482fabc2e0e443de2
     environment:
       # The image's start script turns on anonymous access as Admin; then any local process, or a
       # web page in your browser, could reach 127.0.0.1:3000 as an admin. Require the login.
