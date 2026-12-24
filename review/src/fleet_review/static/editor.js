@@ -1,6 +1,7 @@
 // The scene editor (ADR 0100): one draft per movie or in-engine scene, checked as you type with pass 2's own rules
 // (editor-plan.js), saved with a hash guard, and made the scene's pass 2 with Use. Every action confirms with a
-// toast; Clear, Use and Stop using carry Undo (design rule 2). The server's check on Save and on Use decides.
+// toast; all but Start and Save carry Undo (design rule 2). The server's check on Save and on Use decides, and Use
+// asks when the scene changed since the draft (ADR 0147).
 (function () {
   "use strict";
   const E = EditorPlan, $ = id => document.getElementById(id);
@@ -213,16 +214,20 @@
     const pill = document.querySelector(".phead .pstat .pill"), origin = document.querySelector(".phead .pstat .dim");
     pill.className = `pill ${data.in_use ? "ok" : "todo"}`;
     pill.textContent = data.in_use ? "in use" : "not in use";
-    origin.textContent = has ? E.originText(data.draft.started_from) : "No draft yet";
-    const btn = $("primary"), why = $("primary-why");
-    const s = E.primaryState({ dirty: d, hard, inUse: data.in_use, blocked, noScript: !!data.no_script });
-    btn.hidden = !has;
-    btn.textContent = s.label;
-    btn.dataset.act = s.act;
-    btn.disabled = s.disabled || busy;
-    why.textContent = s.why;
-    why.hidden = !has || !s.why;
-    describe(btn, "primary-why", !why.hidden);
+    origin.textContent = !has ? "No draft yet" : data.changed ? E.CHANGED_FACT : E.originText(data.draft.started_from);
+    const s = E.primaryState({ dirty: d, hard, inUse: data.in_use, blocked, noScript: !!data.no_script,
+      changed: !!data.changed, file: !!data.file, againWhy: (data.again && data.again.why) || "" });
+    for (const [id, b] of [["primary", s], ["anyway", s.second]]) {
+      const btn = $(id), why = $(`${id}-why`);
+      btn.hidden = !has || !b;
+      if (b) btn.textContent = b.label;
+      btn.disabled = !b || b.disabled || busy;
+      why.textContent = b ? b.why : "";
+      why.hidden = !has || !b || !b.why;
+      describe(btn, `${id}-why`, !why.hidden);
+    }
+    $("primary").dataset.act = s.act;
+    drawVersions();
     $("dirty").textContent = d ? "Not saved" : "";
     const next = has ? E.nextProblem(states, current) : -1;
     $("next-problem").hidden = !has;
@@ -289,8 +294,9 @@
       }
       const rows = [...list.children].map(li => ({ id: li.dataset.id }));
       take(r, keep);
-      // the same entries: repaint in place, so a text being typed keeps its focus; otherwise draw them anew
-      if (data.draft && !list.hidden && sameIds(rows, data.draft.entries)) refresh(); else draw();
+      // the same entries: repaint in place, so a text being typed keeps its focus; otherwise, or for another draft
+      // (keep null: its shots and times may differ), draw them anew
+      if (keep && data.draft && !list.hidden && sameIds(rows, data.draft.entries)) refresh(); else draw();
       toast(said, false, undo ? () => undo(r.result) : null);
     } catch (e) {
       toast(e.message, true);
@@ -299,20 +305,47 @@
       if (data.draft) sync(); else drawStart();
     }
   }
-  const undoing = body => request(body, "Undone.", null);
+  // every Undo sends back what the action returned; the server refuses it if the scene changed since
+  const undoing = (action, res, keep = keepMine) => request({ action, ...res }, "Undone.", null, keep);
+  // anyway: the state this page shows, so the yes covers only what was seen (ADR 0147)
+  const useDraft = anyway => request({ action: "use", base: data.draft_sha, ...(anyway ? { anyway: data.state } : {}) },
+    "This draft is now the scene's pass 2", res => undoing("undo-use", res));
+  function startAgain() {
+    opened = null; // another draft: drawn anew, its entries open where they have problems
+    request({ action: "again", base: data.draft_sha }, "Started again from the scene's pass 2", res => {
+      // the Undo brings the old draft back, which would drop texts typed on this one
+      if (dirty()) return toast("Nothing undone: save or clear your changes first.", true);
+      opened = null;
+      undoing("undo-again", res, null);
+    }, null);
+  }
   $("primary").addEventListener("click", () => {
     if (busy || $("primary").disabled) return;
-    if ($("primary").dataset.act === "save") {
+    const act = $("primary").dataset.act;
+    if (act === "save") {
       const sent = clone(answers); // texts typed while the Save is on its way stay, unsaved (E.rebase)
       request({ action: "save", base: data.draft_sha, entries: sent }, "Saved", null,
         stored => (sameIds(stored, answers) ? E.rebase(answers, sent, stored) : clone(stored)));
-    } else
-      request({ action: "use", base: data.draft_sha }, "This draft is now the scene's pass 2",
-        res => undoing({ action: "undo-use", sha: res.sha, replaced: res.replaced }));
+    } else if (act === "again") startAgain();
+    else useDraft(act === "anyway");
   });
+  $("anyway").addEventListener("click", () => { if (!busy && !$("anyway").disabled) useDraft(true); });
   $("stop-using").addEventListener("click", () =>
     request({ action: "stop" }, "Stopped using this draft as the scene's pass 2",
-      res => undoing({ action: "undo-stop", sha: res.sha })));
+      res => undoing("undo-stop", res)));
+  function drawVersions() {
+    const kept = data.versions || [];
+    $("versions").hidden = !kept.length;
+    $("version-list").replaceChildren(...kept.map(v => {
+      const li = el("li"), back = button("Put back");
+      back.disabled = busy;
+      back.addEventListener("click", () => request({ action: "put-back", name: v.name, state: data.state },
+        "Put back as the scene's pass 2", res => undoing("undo-put-back", res)));
+      li.append(el("span", "", `${v.hand ? "Hand-made" : "The model's"}, set aside ${v.date} `), back);
+      if (v.hidden) li.append(el("div", "dim", "Its page corrections are now only in History."));
+      return li;
+    }));
+  }
   for (const [id, from] of [["start-model", "model"], ["start-failed", "failed"], ["start-blank", "blank"]])
     $(id).addEventListener("click", () => { opened = null; request({ action: "start", from }, "Draft started.", null, null); });
   $("next-problem").addEventListener("click", () => {

@@ -717,6 +717,11 @@ named in the entry.
   windows, only on describe and pass 2, read from the worker's own stream. Give up: no reading between runs and no
   way to say how much of the allowance a chapter takes. Rejected: the `/usage` endpoint and Claude credentials.
   [0111](adr/0111-claude-usage-rings-on-the-pipeline-page.md)
+- **What if a scene changed since its draft?** Chosen: keep one small record of the state the draft saw, ask before Use
+  when today's differs, and change `pass2.json` in one way only, which sets aside what is there. Give up: questions after
+  changes that would have been harmless, and numbered copies piling up in a scene folder. Rejected: working out which
+  version is newer (two designs, each with routes around it) and comparing file dates.
+  [0147](adr/0147-use-asks-when-the-scene-changed.md)
 - **What does the export write?** Chosen: also a folder `<chapter>/scene-cards/<event>/`, named and typed the way the
   mod reads it, and two scenes of one event are refused. Give up: a second file per scene that can differ in date, and
   such a scene has no descriptions until merged. Rejected: the mod learning our ids, joining the two scenes.

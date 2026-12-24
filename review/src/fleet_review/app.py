@@ -2021,7 +2021,7 @@ def create_app(
         try:
             scenes, view, _ = view_of(scene)
             folder = chapter_dirs(data, scenes)[view.borders.chapter]
-            body = editor.payload(ctx, cfg, cps) | {
+            body = editor.payload(ctx, cfg, cps, store) | {
                 "context": editcontext.context_of(ctx, folder, store)
             }
         except editor.EditError as e:
@@ -2033,7 +2033,7 @@ def create_app(
         ctx = editor_room(scene)
         cfg, cps = editor_rates()
         try:
-            out = editor.act(ctx, cfg, cps, body)
+            out = editor.act(ctx, cfg, cps, body, store)
         except editor.EditError as e:
             raise HTTPException(e.status, str(e)) from e
         return JSONResponse(out, headers={"Cache-Control": "no-store"})

@@ -39,6 +39,7 @@ CUE_DROP = (
     "fits_chars",
 )  # a movie cue's old gap fields, which a pausing movie no longer limits by (ADR 0115)
 NOT_REVIEWED = "pass 2 not reviewed"
+CHANGED_SINCE_REVIEW = "changed since its review: save it on its Pass 2 page"  # ADR 0147
 MOD = "scene-cards"  # <chapter>/scene-cards/<event>/scene-card.json: the folder the mod reads (ADR 0113)
 _EVENT = re.compile(r"[a-z0-9_]+")
 
@@ -125,8 +126,10 @@ def _scene_card_for(
         doc, sha = loaded
         cfg = listen.load_config(data)
         refs = pass2review.reference_scenes(data)
-        got = [pass2review.effective_on(store, name, t, sha)[0] for t in (pass2review.TEXTS, pass2review.IMPORTANCE_T)]  # fmt: skip
-        texts, importance = (c.value if c is not None else None for c in got)
+        got = [pass2review.effective_on(store, name, t, sha) for t in (pass2review.TEXTS, pass2review.IMPORTANCE_T)]  # fmt: skip
+        texts, importance = (c.value if c is not None else None for c, _ in got)
+        if texts is None and any(stale for _, stale in got):
+            return CHANGED_SINCE_REVIEW
         words = pass2review.effective_wording(store, name, doc, sha)
         verdicts = {"entries": pass2review.verdicts_on(store, name, sha, words)}
         # the same rule as the queue's "importance unconfirmed": a reference scene, or a model not yet trusted
@@ -353,6 +356,8 @@ def export(data: Path, store: Store) -> list[Path]:
             out = data / name / "scene-card.json"
             _write_atomic(out, json.dumps(card, indent=1, ensure_ascii=False))
             written.append(out)
+        elif card == CHANGED_SINCE_REVIEW:
+            print(f"{name}: {card}")
         elif card != NOT_REVIEWED:
             print(f"{name}: scene card refused: {card}")
     unsettled = frozenset(n for n, v in views.items() if not confirmed(v))

@@ -441,7 +441,10 @@ def queue_items(
         texts, stale_t = effective_on(store, s.scene, TEXTS, sha)
         imp, stale_i = effective_on(store, s.scene, IMPORTANCE_T, sha)
         if stale_t or stale_i:
-            out.append(item("Pass 2 ran again after your review."))
+            # a pass 2 rerun or a direct change to the file alike (ADR 0147)
+            out.append(
+                item("This scene changed after your review. Save it again to keep its card.")
+            )
         # a hand-made file's importance was set by a person (ADR 0100): no model to trust
         trusted = (
             pass2rules.is_hand(doc)
@@ -450,7 +453,8 @@ def queue_items(
         if imp is None and takes_importance(doc) and (s.scene in refs or not trusted):
             out.append(item("The importance of this scene's lines is not confirmed yet."))
         if texts is None:
-            out.append(item("The pass 2 texts are waiting for you."))
+            if not stale_t:  # a changed scene already says to save it
+                out.append(item("The pass 2 texts are waiting for you."))
             # the review answers the flags; a brief still too long keeps its note on the page
             names = flag_names(doc, draft_entries(store, s.scene, sha))
             if names:  # one sentence for every flag: the card lists reasons, not one per flag

@@ -4,7 +4,7 @@
 // Play span pauses at the span's end; Clear with Undo; Use with Undo; Stop using with Undo; the compact player
 // pinned under 62rem.
 //   node review/tools/editor-check.mjs        (needs uv, ffmpeg, Node 22+ and Microsoft Edge)
-import { existsSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { click, demoFolder, sleep, startDemo, startEdge } from "./cdp.mjs";
 
@@ -21,8 +21,9 @@ let demo, b;
 try {
   demo = await startDemo(NAME);
   const dir = join(demoFolder(NAME), "d1-s001");
-  for (const f of ["pass2-draft.json", "pass2.json", "pass2.hand.json", "pass2.before-hand.json"])
-    if (existsSync(join(dir, f))) unlinkSync(join(dir, f));
+  // an earlier run's kept files too: with a hand file set aside, a new draft asks before Use (ADR 0147)
+  for (const f of readdirSync(dir))
+    if (/^pass2(-draft.*|\.hand(-\d+)?|\.before-hand(-\d+)?)?\.json$/.test(f)) unlinkSync(join(dir, f));
   b = await startEdge({ width: 1280, height: 900 });
   const errors = [];
   b.on(e => {
@@ -183,6 +184,42 @@ try {
   await type(0, "brief", typed); // back to what the page last took, so leaving it asks no unsaved-texts question
   await load();
   check("a reload shows what was saved", await b.js("document.getElementById('ta-0-brief').value") === typed + " again", "");
+
+  // ADR 0147: pass2.json changed some other way (this check's own demo folder)
+  await tap("#anyway", "This draft is now the scene's pass 2"); // the Undo after Stop using left it asking
+  check("Use anyway makes the draft the scene's pass 2, and it stops asking", (await S()).pill === "in use", J(await S()));
+  const doc = pass2();
+  doc.entries[1].brief = "A heron stands on the old step.";
+  writeFileSync(join(dir, "pass2.json"), JSON.stringify(doc));
+  await load();
+  const two = () => b.js(`(() => { const p = document.getElementById('primary'), a = document.getElementById('anyway');
+    return { fact: document.querySelector('.phead .pstat .dim').textContent, label: p.textContent, off: p.disabled,
+      second: a.hidden ? '' : a.textContent, enabledPrimaries: document.querySelectorAll('.btn.p:not(:disabled):not([hidden])').length }; })()`);
+  let t = await two();
+  check("a changed scene: the fact says so, Start again is the one primary, Use anyway beside it",
+        t.fact === "This scene changed since this draft" && t.label === "Start again from the scene's pass 2" && !t.off
+        && t.second === "Use this draft anyway" && t.enabledPrimaries === 1, J(t));
+  await tap("#primary", "Started again from the scene's pass 2");
+  check("Start again takes the file's texts, with Undo", await b.js("document.getElementById('ta-1-brief').value")
+        === "A heron stands on the old step." && !!(await b.js("document.querySelector('#toast .undo')")), await toastText());
+  await click(b, "#toast .undo");
+  await waitToast("Undone.");
+  t = await two();
+  check("Undo brings the old draft back, and it asks", await b.js("document.getElementById('ta-1-brief').value")
+        !== "A heron stands on the old step." && t.label === "Start again from the scene's pass 2", J(t));
+  await tap("#stop-using", "Stopped using this draft");
+  t = await two();
+  check("no pass 2 in place: Use anyway is the only button, and the primary", t.label === "Use this draft anyway"
+        && t.second === "" && t.enabledPrimaries === 1, J(t));
+  check("the earlier versions are a closed fold", await b.js(
+    "!document.getElementById('versions').hidden && !document.getElementById('versions').open"), "");
+  await click(b, "#versions summary");
+  await tap("#version-list li:first-child button", "Put back");
+  check("Put back puts a kept version in place, with Undo", pass2() !== null
+        && !!(await b.js("document.querySelector('#toast .undo')")), await toastText());
+  await click(b, "#toast .undo");
+  await waitToast("Undone.");
+  check("Undo after Put back takes it away again", pass2() === null, "");
 
   await b.send("Emulation.setDeviceMetricsOverride", { width: 600, height: 800, deviceScaleFactor: 1, mobile: false });
   await load();

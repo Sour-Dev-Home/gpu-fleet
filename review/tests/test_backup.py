@@ -248,6 +248,21 @@ def test_hand_drafts_and_hand_made_files_are_picked(tmp_path):
     }
 
 
+def test_the_editor_s_numbered_kept_files_and_seen_record_are_picked(tmp_path):
+    data = tmp_path / "data"  # ADR 0147: each can be the only copy of hand work
+    names = {
+        "pass2-draft.seen.json",
+        "pass2-draft.old.json",
+        "pass2-draft.old-2.json",
+        "pass2.hand-2.json",
+        "pass2.hand-13.json",
+        "pass2.before-hand-2.json",
+    }
+    for name in names:
+        touch(data, f"ch1-s009/{name}", "{}")
+    assert picked_names(data) == {f"ch1-s009/{name}" for name in names}
+
+
 def test_model_made_pass2_files_are_not_picked(tmp_path):
     data = tmp_path / "data"
     touch(data, "ch1-s009/pass2.json", '{"entries": []}')

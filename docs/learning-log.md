@@ -2413,3 +2413,24 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
 - **Heard in the game** (2026-12-23): the maintainer accepted chapter 1's cards to ship and reported no cue early or late.
   In the scene measured, essential stops came 0.00 to 0.04 s after their times. Not answered: whether the one stop inside
   a spoken line cuts a word.
+
+## 2026-12-24: two designs that guessed which version was newer, and the one that does not (ADR 0147)
+
+- **The problem:** an old draft in the scene editor could be put over a corrected `pass2.json`.
+- **Failed, round 1:** Use remembered what it last wrote and refused other bytes. 2102 tests passed. A review by reading
+  found 6 ways around it: Stop using, corrections saved on the Pass 2 page, a file with no record, a file that did not
+  parse, and more.
+- **Failed, round 2:** one function ranked the file, the page's corrections and the set-aside files. 2152 tests passed,
+  1,828 lines were added, and a review by reading found 7 more. Its random sequence test had passed because it worked
+  out what should happen the same way the code did. A test that copies the logic agrees with its bugs.
+- **Built:** stop ranking. Keep one small description of the scene as the draft saw it, and ask when today's differs.
+- **Concept: optimistic locking.** Read a version, and write only if it is still the current one, else make the person
+  look again. It is DynamoDB's conditional write and S3's `If-Match`, and in PostgreSQL
+  `UPDATE ... WHERE version = $seen` with a check that one row changed. It never has to know who changed what, so a new
+  route that changes a file is covered without a new rule.
+- **Why it is simpler:** one comparison replaces the ranking rules, one function changes `pass2.json` for Use, Stop
+  using, Put back and their Undos, and one Undo rule replaces three. The price is that it asks more often than needed.
+- **The test that counts:** the random test now only remembers what it did from outside (a flag set on each change) and
+  which bytes existed. With the comparison broken to look at the file alone, it fails on seed 3 after 12 steps.
+- **Lesson:** when each review finds another route around a rule, the rule is about the wrong thing. State it about the
+  data ("is it still what you saw?"), not about the routes.

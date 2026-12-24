@@ -1,7 +1,6 @@
 """The scene editor's drafts and actions (ADR 0100), on ch1-s001, the fixtures' movie scene. Invented text only:
 Tam is not shown in ch1-s001 (test_listen.NAMES), so naming Tam is a hard problem."""
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -413,14 +412,14 @@ def test_use_writes_the_hand_made_pass2_and_keeps_the_old_one(make_client, room)
     p = saved(c)
     got = use(c, p)
     d = room / "ch1-s001"
-    doc, sha = listen.load_machine(d)
+    doc, _ = listen.load_machine(d)
     assert (doc["producer"], doc["model"], doc["key"], doc["prompt_version"], doc["model_digest"]) == (
         "hand", None, None, None, None,
     )  # fmt: skip
     assert doc["based_on"] == p["draft_sha"] and doc["started_from"] == "blank"
     assert "Tam" in doc["checks"]["guarded"]
     assert (d / editor.BEFORE).read_bytes() == old and not (d / editor.FAILED).exists()
-    assert got["result"] == {"sha": sha, "replaced": "model"}
+    assert got["result"] == {"state": got["state"], "kept": editor.BEFORE}
     assert got["in_use"] is True and got["hand"] is True
 
 
@@ -431,8 +430,8 @@ def test_undo_use_restores_the_replaced_file(make_client, room):  # noqa: F811
     r = c.post(URL, json={"action": "undo-use", **got["result"]})
     assert r.status_code == 200, r.text
     d = room / "ch1-s001"
-    assert (d / listen.MACHINE).read_bytes() == old and not (d / editor.BEFORE).exists()
-    assert r.json()["in_use"] is False
+    assert (d / listen.MACHINE).read_bytes() == old  # copied back: kept files are never moved
+    assert (d / editor.BEFORE).read_bytes() == old and r.json()["in_use"] is False
 
 
 def test_undo_use_brings_back_the_failed_file_exactly(make_client, room):  # noqa: F811
@@ -454,7 +453,7 @@ def test_undo_use_with_no_earlier_pass2_still_brings_back_the_failed_file(make_c
     (d / listen.DRAFT).unlink(missing_ok=True)
     raw = (d / editor.FAILED).read_bytes()
     got = use(c, saved(c))
-    assert got["result"]["replaced"] == "none"
+    assert got["result"]["kept"] is None
     assert c.post(URL, json={"action": "undo-use", **got["result"]}).status_code == 200
     assert not (d / listen.MACHINE).exists() and (d / editor.FAILED).read_bytes() == raw
 
@@ -486,7 +485,7 @@ def test_a_state_read_error_after_a_write_is_a_success(make_client, room, monkey
     p = start(c)
     real = editor.payload
 
-    def broken(ctx, cfg, cps):
+    def broken(ctx, cfg, cps, store):
         raise SourceError("pass2.json does not parse")
 
     monkeypatch.setattr(editor, "payload", broken)
@@ -511,7 +510,7 @@ def test_the_failed_file_matches_the_shared_golden_file(make_client, room):  # n
 def test_undo_use_with_no_earlier_file_removes_the_hand_made_one(make_client, room):  # noqa: F811
     c = make_client()
     got = use(c, saved(c))
-    assert got["result"]["replaced"] == "none"
+    assert got["result"]["kept"] is None
     assert c.post(URL, json={"action": "undo-use", **got["result"]}).status_code == 200
     assert not (room / "ch1-s001" / listen.MACHINE).exists()
 
@@ -524,7 +523,7 @@ def test_undo_use_after_pass2_changed_is_refused(make_client, room):  # noqa: F8
     r = c.post(URL, json={"action": "undo-use", **got["result"]})
     assert r.status_code == 409 and "nothing undone" in r.json()["detail"]
     assert (
-        c.post(URL, json={"action": "undo-use", "sha": "0", "replaced": "elsewhere"}).status_code
+        c.post(URL, json={"action": "undo-use", "state": "0", "kept": "elsewhere"}).status_code
         == 400
     )
 
@@ -539,7 +538,7 @@ def test_a_second_use_sets_the_first_hand_made_file_aside_and_undo_puts_it_back(
             "entries": texts(first["draft"], {"card": {"brief": "Boats at rest."}})}  # fmt: skip
     p = c.post(URL, json=body).json()
     second = use(c, p)
-    assert second["result"]["replaced"] == "hand"
+    assert second["result"]["kept"] == editor.ASIDE
     assert (d / editor.ASIDE).read_bytes() == hand1 and (d / editor.BEFORE).read_bytes() == old
     assert c.post(URL, json={"action": "undo-use", **second["result"]}).status_code == 200
     assert (d / listen.MACHINE).read_bytes() == hand1, "never the stale model file in BEFORE"
@@ -555,10 +554,11 @@ def test_stop_using_moves_the_hand_made_file_aside_and_undo_puts_it_back(make_cl
     assert r.status_code == 200, r.text
     assert not (d / listen.MACHINE).exists() and (d / editor.ASIDE).read_bytes() == hand
     assert r.json()["hand"] is False and r.json()["result"] == {
-        "sha": hashlib.sha256(hand).hexdigest()
+        "state": r.json()["state"],
+        "kept": editor.ASIDE,
     }
     assert c.post(URL, json={"action": "undo-stop", **r.json()["result"]}).status_code == 200
-    assert (d / listen.MACHINE).read_bytes() == hand and not (d / editor.ASIDE).exists()
+    assert (d / listen.MACHINE).read_bytes() == hand == (d / editor.ASIDE).read_bytes()
 
 
 def test_stop_using_does_not_restore_the_model_file(make_client, room):  # noqa: F811
@@ -574,7 +574,7 @@ def test_stop_refuses_a_model_file_and_undo_stop_refuses_a_rewritten_scene(make_
     model_pass2(room, c)
     r = c.post(URL, json={"action": "stop"})
     assert r.status_code == 409 and r.json()["detail"] == "pass2.json is not hand-made"
-    r = c.post(URL, json={"action": "undo-stop", "sha": "0" * 64})
+    r = c.post(URL, json={"action": "undo-stop", "state": "0" * 64, "kept": editor.ASIDE})
     assert r.status_code == 409 and "nothing undone" in r.json()["detail"]
 
 

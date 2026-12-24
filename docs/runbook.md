@@ -871,6 +871,15 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
      editor: check the texts and Use again, or Stop using and run pass 2. A new speech rate does not count, and a
      bible change is not noticed. No card without `--table`, or for a file made before ADR 0102 (Use it again to
      start tracking it).
+   - **The scene changed since the draft (ADR 0147):** when `pass2.json` was written some other way (a script, pass 2
+     again, **Put back**, an Undo), or its Pass 2 page saved something, the editor says "This scene changed since this
+     draft". **Start again from the scene's pass 2** makes a new draft from that file with what its page saved, keeping
+     the old one as `pass2-draft.old.json` (then `-2`, `-3`). **Use this draft anyway** puts the draft in place and sets
+     the file aside. A scene split by hand cannot start again: change its texts on its Pass 2 page. Every file the editor
+     takes out of place is kept (`pass2.hand.json`, `pass2.hand-2.json`, `pass2.before-hand.json`), and **Earlier
+     versions** puts one back. A `pass2.json` that does not parse: fix or delete it. Every draft made before this asks
+     once. After a change by script, **Save** on the Pass 2 page, or the export prints `<scene>: changed since its
+     review: save it on its Pass 2 page` and removes the scene's card.
    - **Save speech rate** writes `<data>/review/speech-rate.json`; **Save T** writes `snap_t` to
      `<data>/review/pass2-config.json`. Pass 2 reads `speech-rate.json` and `pass2-config.json` on its next run.
      Delete `speech-rate.json` to go back to the provisional rate (`fallback_cps`, 15 characters a second), or

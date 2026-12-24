@@ -193,6 +193,43 @@ def test_names_clash_whatever_their_case(tmp_path):
     assert good == {} and bad == {"a": "demo_001 is also the event of b"}
 
 
+@pytest.mark.parametrize("name", ["ch1-s001", "ch1-s002"])  # a movie scene and an in-engine one
+def test_the_export_names_a_scene_changed_since_its_review(data, store, capsys, name):
+    from fleet_review import pass2review as pr
+
+    (data / name).mkdir(exist_ok=True)
+    (data / name / "pass2.json").write_text(json.dumps(DOC), encoding="utf-8")
+
+    def said() -> list[str]:
+        capsys.readouterr()
+        assert cli.main(["export", "--data", str(data)]) == 0
+        return capsys.readouterr().out.splitlines()
+
+    def waiting(lines) -> list[str]:
+        return [x for x in lines if "not reviewed yet" in x]
+
+    line = f"{name}: changed since its review: save it on its Pass 2 page"
+    before = said()
+    assert line not in before and waiting(before)
+    store.add(name, pr.TEXTS, "confirm", {"entries": []}, based_on="0" * 64)
+    after = said()
+    assert line in after
+    assert waiting(after) != waiting(before)  # no longer counted as never reviewed
+    assert not any("scene card refused" in x for x in after)
+    assert not (data / name / "scene-card.json").exists()
+
+
+def test_a_card_is_removed_from_the_mod_s_folder_once_its_scene_changed(data, store, capsys):
+    reviewed(data, store)
+    assert cli.main(["export", "--data", str(data)]) == 0
+    assert list(data.glob("ch1/scene-cards/*/scene-card.json"))
+    (data / "ch1-s002" / "pass2.json").write_text(json.dumps({**DOC, "key": "k2"}), "utf-8")
+    capsys.readouterr()
+    assert cli.main(["export", "--data", str(data)]) == 0
+    assert "ch1-s002: changed since its review" in capsys.readouterr().out
+    assert not list(data.glob("ch1/scene-cards/*/scene-card.json"))
+
+
 def test_a_null_event_is_a_reason_not_a_crash(data, store, capsys):
     reviewed(data, store)
     change_scene(data, event=None)
