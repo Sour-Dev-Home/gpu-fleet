@@ -1937,6 +1937,8 @@ test("editor: with no file in place, Use anyway is the only and primary button (
 test("editor: with no record for this draft the fact only says it may lack changes (ADR 0147)", () => {
   assert.equal(EP.changedFact({ seen_draft: true }), "This scene changed since this draft");
   assert.equal(EP.changedFact({ seen_draft: false }), "This draft may be missing changes made to this scene");
+  assert.equal(EP.changedFact({ seen_draft: false, file: true, again: { why: null } }), "This draft may be missing changes made to this scene");
+  assert.equal(EP.changedFact({ seen_draft: false, file: true, again: null }), "This draft has the same texts as the scene's pass 2");
 });
 
 test("editor: unsaved texts keep Save the one button on a changed scene (ADR 0147)", () => {

@@ -29,7 +29,8 @@ Do not rank versions. Compare one description of the scene with the one the draf
 - **A page save during a Use:** after the swap, what the log holds on the replaced file is read again. If it is not what
   Use read, nothing is recorded as seen.
 - **What the page says:** with a record for this draft, "This scene changed since this draft"; without one, only "This
-  draft may be missing changes made to this scene".
+  draft may be missing changes made to this scene"; when the draft holds what the file in place holds, "This draft has the
+  same texts as the scene's pass 2".
 - A new draft gets a seen file only if it holds all the work there: made from the hand-made file in place; or, with no
   set-aside hand file, made from the file in place or made while there was nothing hand-made, changed or reviewed.
 - **Start again from the scene's pass 2** is the primary on a changed scene: a new draft from the file in place with its
@@ -56,8 +57,10 @@ Do not rank versions. Compare one description of the scene with the one the draf
 - The editor cannot say *what* changed, only that something did. The person decides.
 - A script that writes `pass2.json` can still destroy what was there; the editor only notices afterwards.
 - The Pass 2 page's own saves are not under the editor's lock. A page save landing during a Use is not vouched for, so
-  the next Use asks, but that Use has already replaced the file it was made on (the log keeps it). One whose request read
-  the file before the swap and writes its row after the second read is still missed.
+  the next Use asks, but that Use has already replaced the file it was made on (the log keeps it).
+  Start again before that next Use takes the file Use wrote, without the correction, and ends the question; **Put back**
+  brings the corrected file back. A save whose request read the file before the swap and writes its row after the second
+  read is still missed.
 - **A gap from before this change, not fixed here:** the listening room's saves (`save_pass2`, and `save_pass2v2` with
   `action: "texts"`) do not check which file the page was opened on, so a stale listening-room tab can save its older
   texts over a scene approved since. The Pass 2 page's saves send what they were opened on, and are checked.

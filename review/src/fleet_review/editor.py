@@ -464,7 +464,10 @@ def save(ctx: listen.Context, cfg: dict, base, entries) -> list[dict]:
     seen = _record(ctx.scene_dir)  # for the draft being saved over: only its own record moves on
     listen.write_json_atomic(ctx.scene_dir / listen.DRAFT, listen.apply_entries(doc, entries))
     if seen is not None:
-        _saw(ctx.scene_dir, seen)  # after the draft: a failure between leaves Use asking
+        try:
+            _saw(ctx.scene_dir, seen)
+        except OSError:
+            pass  # the text is saved, so this is no failed Save; the old record is another draft's now, so Use asks
     return found
 
 
@@ -485,7 +488,7 @@ def payload(ctx: listen.Context, cfg: dict, cps: float, store) -> dict:
     again = None  # no draft, no file, or it would only make this draft: nothing to start again from
     if draft is not None and machine is not None:
         try:
-            if _content(_from_file(ctx, cfg, cps, store)) != _content(draft):
+            if not _same_draft(_from_file(ctx, cfg, cps, store), draft):
                 again = {"why": None}
         except EditError as e:
             again = {"why": str(e)}
@@ -529,9 +532,11 @@ def payload(ctx: listen.Context, cfg: dict, cps: float, store) -> dict:
     }
 
 
-def _content(draft: dict) -> dict:
-    """A draft but for where it says it started from."""
-    return {k: v for k, v in draft.items() if k != "started_from"}
+def _same_draft(new: dict, draft: dict) -> bool:
+    """Whether starting again would change nothing the person works with. A draft with no checks of its own (blank or
+    failed) uses today's; Use wrote those into the file, so there they are no difference."""
+    keys = ["entries", "firstLineAt"] + (["checks"] if "checks" in draft else [])
+    return all(new.get(k) == draft.get(k) for k in keys)
 
 
 def _no_script(ctx: listen.Context, doc: dict) -> bool:

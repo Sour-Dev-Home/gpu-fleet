@@ -21,11 +21,11 @@ code and, where noted, measured on the real files (ids and counts only); none wa
 
 | Fact | Where |
 |---|---|
-| "In use" needs the draft's hash in the file's `based_on` and the scene as the draft saw it | function `payload`, `review/src/fleet_review/editor.py:506-508` |
-| Use asks when the scene is not as the draft saw it | function `use`, `review/src/fleet_review/editor.py:621-650` |
-| Use refuses entry ids that are not the scene's skeleton | function `hand_doc`, `review/src/fleet_review/editor.py:553-585` |
-| A draft can start again from the file in place, hand-made too | function `_from_file`, `review/src/fleet_review/editor.py:722-737` |
-| A changed scene's first button is Start again, with Use as a second one | function `primaryState`, `review/src/fleet_review/static/editor-plan.js:196-208` |
+| "In use" needs the draft's hash in the file's `based_on` and the scene as the draft saw it | function `payload`, `review/src/fleet_review/editor.py:509-511` |
+| Use asks when the scene is not as the draft saw it | function `use`, `review/src/fleet_review/editor.py:626-655` |
+| Use refuses entry ids that are not the scene's skeleton | function `hand_doc`, `review/src/fleet_review/editor.py:558-590` |
+| A draft can start again from the file in place, hand-made too | function `_from_file`, `review/src/fleet_review/editor.py:727-742` |
+| A changed scene's first button is Start again, with Use as a second one | function `primaryState`, `review/src/fleet_review/static/editor-plan.js:198-210` |
 | A changed scene is queued as "This scene changed after your review." | function `queue_items`, `review/src/fleet_review/pass2review.py:443-447` |
 | The export names a changed scene apart from one never reviewed | function `_scene_card_for`, `review/src/fleet_review/export.py:131-132` |
 | The check keeps its answers by text, looks and frames, not by cue id | function `judge`, `worker/src/fleet_worker/pass2/cuecheck.py:203-204` |

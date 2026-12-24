@@ -12,8 +12,10 @@
   const AGAIN = "Start again from the scene's pass 2", ANYWAY = "Use this draft anyway";
   const CHANGED_FACT = "This scene changed since this draft";
   const MISSING_FACT = "This draft may be missing changes made to this scene";
-  // only a record for this very draft can say the scene changed since it (payload.seen_draft, ADR 0147)
-  const changedFact = data => (data.seen_draft ? CHANGED_FACT : MISSING_FACT);
+  const SAME_FACT = "This draft has the same texts as the scene's pass 2";
+  // only a record for this very draft can say the scene changed since it (payload.seen_draft, ADR 0147); a file in
+  // place with nothing to start again from (payload.again null) holds what the draft holds
+  const changedFact = data => (data.file && data.again === null ? SAME_FACT : data.seen_draft ? CHANGED_FACT : MISSING_FACT);
   const chars = s => [...String(s)].length; // code points, as Python's len
   const esc = s => String(s).replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"); // never "-": an invalid escape under u
 

@@ -874,7 +874,7 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
    - **The scene changed since the draft (ADR 0147):** when `pass2.json` was written some other way (a script, pass 2
      again, **Put back**, an Undo), or its Pass 2 page saved something, the editor says "This scene changed since this
      draft". When it has no record of what this draft saw (one made before this, renamed back or restored), it says
-     "This draft may be missing changes made to this scene". **Start again from the scene's pass 2** makes a new draft
+     "This draft may be missing changes made to this scene", or that its texts are the same. **Start again from the scene's pass 2** makes a new draft
      from that file with what its page saved, keeping the old one as `pass2-draft.old.json` (then `-2`, `-3`); it is not
      offered when it would only make the same draft. **Use this draft anyway** puts the draft in place and sets the file
      aside. A scene whose entries are not today's (split by hand) cannot start again: change its texts on its Pass 2

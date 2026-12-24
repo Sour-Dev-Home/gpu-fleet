@@ -238,8 +238,8 @@ try {
   unlinkSync(join(dir, "pass2-draft.seen.json"));
   await load();
   t = await two();
-  check("no record for this draft: it only may lack changes, and Use anyway is the one primary",
-        t.fact === "This draft may be missing changes made to this scene" && t.label === "Use this draft anyway"
+  check("no record, but the same texts as the file in place: it says so, and Use anyway is the one primary",
+        t.fact === "This draft has the same texts as the scene's pass 2" && t.label === "Use this draft anyway"
         && t.second === "" && t.enabledPrimaries === 1, J(t));
   writeFileSync(join(dir, "pass2.hand-9.json"), "{");
   await load();

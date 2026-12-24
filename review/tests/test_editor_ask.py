@@ -394,7 +394,8 @@ def test_a_failed_write_anywhere_leaves_use_asking_and_loses_no_hand_file(
         if not failing.hit:
             assert r.status_code == 200 and nth > 1, r.text
             return
-        assert r.status_code == 500, r.text
+        # a Save's second write is only its record: the text is saved, so it is no error
+        assert r.status_code == (200 if action == "save" and nth == 2 else 500), r.text
         assert had <= set(files_in(room).values()), f"write {nth} lost a hand-made file"
         if files_in(room) == snapshot and what != "start":
             continue  # even the first write failed (the seen file's removal): nothing happened to ask about
@@ -780,10 +781,37 @@ def test_start_again_is_not_offered_when_it_would_make_the_same_draft(make_clien
     used(c)
     ok(c, "stop")
     machine(room).write_bytes(raw)
+    script_change(room)  # a new model answer: other words than the draft's
     assert state(c)["again"] == {"why": None}
     p = again(c)
     assert p["changed"] is True and p["again"] is None and p["seen_draft"] is False
     assert try_use(c, anyway=p["state"]).status_code == 200
+
+
+def test_start_again_is_not_offered_to_a_blank_draft_that_is_the_file_in_place(make_client, room):  # noqa: F811
+    c = make_client()
+    p = used(c)  # started blank: only the file has the checks that Use wrote
+    assert p["draft"]["started_from"] == "blank" and "checks" not in p["draft"]
+    (folder(room) / SEEN).unlink()
+    p = state(c)
+    assert p["changed"] is True and p["file"] is True and p["again"] is None
+
+
+def test_a_save_whose_record_cannot_be_written_is_a_save_and_use_asks(
+    make_client,  # noqa: F811
+    room,  # noqa: F811
+    monkeypatch,
+):
+    c = make_client()
+    used(c)
+    p = state(c)
+    with monkeypatch.context() as m:
+        failing = Failing(m, 2)  # the draft, then its record
+        r = act(c, "save", base=p["draft_sha"], entries=texts(p["draft"], BOATS))
+    assert failing.hit and r.status_code == 200, r.text
+    assert r.json()["changed"] is True
+    save_over(c, r.json(), {"card": {"brief": "Nets dry."}})  # the page's base is still good
+    asks(c)
 
 
 @pytest.mark.parametrize("name", ["pass2.hand.json", "pass2.before-hand.json"])
