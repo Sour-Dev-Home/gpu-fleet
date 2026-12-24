@@ -214,9 +214,9 @@
     const pill = document.querySelector(".phead .pstat .pill"), origin = document.querySelector(".phead .pstat .dim");
     pill.className = `pill ${data.in_use ? "ok" : "todo"}`;
     pill.textContent = data.in_use ? "in use" : "not in use";
-    origin.textContent = !has ? "No draft yet" : data.changed ? E.CHANGED_FACT : E.originText(data.draft.started_from);
+    origin.textContent = !has ? "No draft yet" : data.changed ? E.changedFact(data) : E.originText(data.draft.started_from);
     const s = E.primaryState({ dirty: d, hard, inUse: data.in_use, blocked, noScript: !!data.no_script,
-      changed: !!data.changed, file: !!data.file, againWhy: (data.again && data.again.why) || "" });
+      changed: !!data.changed, file: !!data.again, againWhy: (data.again && data.again.why) || "" });
     for (const [id, b] of [["primary", s], ["anyway", s.second]]) {
       const btn = $(id), why = $(`${id}-why`);
       btn.hidden = !has || !b;
@@ -294,6 +294,8 @@
       }
       const rows = [...list.children].map(li => ({ id: li.dataset.id }));
       take(r, keep);
+      // another draft: drawn anew, its entries open where they have problems (only now: a refusal keeps the rows)
+      if (!keep) opened = null;
       // the same entries: repaint in place, so a text being typed keeps its focus; otherwise, or for another draft
       // (keep null: its shots and times may differ), draw them anew
       if (keep && data.draft && !list.hidden && sameIds(rows, data.draft.entries)) refresh(); else draw();
@@ -311,13 +313,11 @@
   const useDraft = anyway => request({ action: "use", base: data.draft_sha, ...(anyway ? { anyway: data.state } : {}) },
     "This draft is now the scene's pass 2", res => undoing("undo-use", res));
   function startAgain() {
-    opened = null; // another draft: drawn anew, its entries open where they have problems
-    request({ action: "again", base: data.draft_sha }, "Started again from the scene's pass 2", res => {
-      // the Undo brings the old draft back, which would drop texts typed on this one
-      if (dirty()) return toast("Nothing undone: save or clear your changes first.", true);
-      opened = null;
-      undoing("undo-again", res, null);
-    }, null);
+    // the Undo brings the old draft back, which would drop texts typed on this one; saving them would refuse it, so
+    // only taking them back works, and the Undo stays on the message (an error toast stays until the next one)
+    const undo = res => (dirty() ? toast("Nothing undone: your unsaved changes would be lost. Take them back, then press Undo.",
+      true, () => undo(res)) : undoing("undo-again", res, null));
+    request({ action: "again", base: data.draft_sha }, "Started again from the scene's pass 2", undo, null);
   }
   $("primary").addEventListener("click", () => {
     if (busy || $("primary").disabled) return;
@@ -338,16 +338,23 @@
     $("versions").hidden = !kept.length;
     $("version-list").replaceChildren(...kept.map(v => {
       const li = el("li"), back = button("Put back");
-      back.disabled = busy;
+      back.disabled = busy || !v.readable;
       back.addEventListener("click", () => request({ action: "put-back", name: v.name, state: data.state },
         "Put back as the scene's pass 2", res => undoing("undo-put-back", res)));
-      li.append(el("span", "", `${v.hand ? "Hand-made" : "The model's"}, set aside ${v.date} `), back);
+      const whose = !v.readable ? "Unreadable" : v.hand ? "Hand-made" : "The model's";
+      li.append(el("span", "", `${whose}, set aside ${v.date} `), back);
+      if (!v.readable) {
+        const why = el("span", "reason", "It cannot be read.");
+        why.id = `why-${v.name}`;
+        back.setAttribute("aria-describedby", why.id);
+        li.append(" ", why);
+      }
       if (v.hidden) li.append(el("div", "dim", "Its page corrections are now only in History."));
       return li;
     }));
   }
   for (const [id, from] of [["start-model", "model"], ["start-failed", "failed"], ["start-blank", "blank"]])
-    $(id).addEventListener("click", () => { opened = null; request({ action: "start", from }, "Draft started.", null, null); });
+    $(id).addEventListener("click", () => request({ action: "start", from }, "Draft started.", null, null));
   $("next-problem").addEventListener("click", () => {
     const i = E.nextProblem(statesOf(problems()), current);
     if (i < 0) return;

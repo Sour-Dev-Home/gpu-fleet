@@ -419,7 +419,8 @@ def test_use_writes_the_hand_made_pass2_and_keeps_the_old_one(make_client, room)
     assert doc["based_on"] == p["draft_sha"] and doc["started_from"] == "blank"
     assert "Tam" in doc["checks"]["guarded"]
     assert (d / editor.BEFORE).read_bytes() == old and not (d / editor.FAILED).exists()
-    assert got["result"] == {"state": got["state"], "kept": editor.BEFORE}
+    kept = {"kept": editor.BEFORE, "kept_sha": editor.sha_of(d / editor.BEFORE)}
+    assert got["result"] == {"state": got["state"], **kept}
     assert got["in_use"] is True and got["hand"] is True
 
 
@@ -556,6 +557,7 @@ def test_stop_using_moves_the_hand_made_file_aside_and_undo_puts_it_back(make_cl
     assert r.json()["hand"] is False and r.json()["result"] == {
         "state": r.json()["state"],
         "kept": editor.ASIDE,
+        "kept_sha": editor.sha_of(d / editor.ASIDE),
     }
     assert c.post(URL, json={"action": "undo-stop", **r.json()["result"]}).status_code == 200
     assert (d / listen.MACHINE).read_bytes() == hand == (d / editor.ASIDE).read_bytes()

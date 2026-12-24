@@ -11,6 +11,9 @@
   const USE = "Use as the scene's pass 2";
   const AGAIN = "Start again from the scene's pass 2", ANYWAY = "Use this draft anyway";
   const CHANGED_FACT = "This scene changed since this draft";
+  const MISSING_FACT = "This draft may be missing changes made to this scene";
+  // only a record for this very draft can say the scene changed since it (payload.seen_draft, ADR 0147)
+  const changedFact = data => (data.seen_draft ? CHANGED_FACT : MISSING_FACT);
   const chars = s => [...String(s)].length; // code points, as Python's len
   const esc = s => String(s).replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"); // never "-": an invalid escape under u
 
@@ -188,7 +191,8 @@
     return noScript ? NO_SCRIPT : "";
   }
   // changed: the scene is not as this draft saw it (ADR 0147), so Start again comes first and Use is a second, plain
-  // button; with no pass 2 in place there is nothing to start from. second: that button, when there is one
+  // button. file: there is something to start again from (a pass 2 in place that would not make this same draft);
+  // without it Use is the one button. second: that button, when there is one
   function primaryState({ dirty, hard, inUse, blocked = 0, noScript = false, changed = false, file = false,
     againWhy = "" }) {
     if (dirty) return { act: "save", label: "Save", disabled: !!blocked, why: blocked ? SAVE_BLOCKED : "" };
@@ -274,6 +278,6 @@
     PROPOSES, USE, SAVE_BLOCKED, NO_SCRIPT, words, sentenceCount, sentencesOf, runsOf, runIn, namesIn, scaffoldHits, validateAnswer, skeletonOf,
     answersOf, check, saveBlocks, rebase, byEntry,
     stateOf, capsOf, counter, factCounts, primaryState, nextProblem, labelOf, spanOf, mss, contextOf, shotNote, shotNotes, noteOf,
-    originText, CHANGED_FACT,
+    originText, CHANGED_FACT, changedFact,
   };
 })(globalThis);

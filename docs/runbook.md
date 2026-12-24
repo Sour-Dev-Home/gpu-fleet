@@ -873,13 +873,17 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
      start tracking it).
    - **The scene changed since the draft (ADR 0147):** when `pass2.json` was written some other way (a script, pass 2
      again, **Put back**, an Undo), or its Pass 2 page saved something, the editor says "This scene changed since this
-     draft". **Start again from the scene's pass 2** makes a new draft from that file with what its page saved, keeping
-     the old one as `pass2-draft.old.json` (then `-2`, `-3`). **Use this draft anyway** puts the draft in place and sets
-     the file aside. A scene split by hand cannot start again: change its texts on its Pass 2 page. Every file the editor
-     takes out of place is kept (`pass2.hand.json`, `pass2.hand-2.json`, `pass2.before-hand.json`), and **Earlier
-     versions** puts one back. A `pass2.json` that does not parse: fix or delete it. Every draft made before this asks
-     once. After a change by script, **Save** on the Pass 2 page, or the export prints `<scene>: changed since its
-     review: save it on its Pass 2 page` and removes the scene's card.
+     draft". When it has no record of what this draft saw (one made before this, renamed back or restored), it says
+     "This draft may be missing changes made to this scene". **Start again from the scene's pass 2** makes a new draft
+     from that file with what its page saved, keeping the old one as `pass2-draft.old.json` (then `-2`, `-3`); it is not
+     offered when it would only make the same draft. **Use this draft anyway** puts the draft in place and sets the file
+     aside. A scene whose entries are not today's (split by hand) cannot start again: change its texts on its Pass 2
+     page. Hand-made files the editor takes out of place are kept (`pass2.hand.json`, `pass2.hand-2.json`), and so is a
+     model's file with something saved on it (`pass2.before-hand.json`, then `-2`); a model's file with nothing saved
+     on it may be replaced by the next one. **Earlier versions** puts a kept one back. A `pass2.json` that does not
+     parse: fix or delete it. Every draft made before this asks once. After a change by script, **Save** on the Pass 2
+     page, or the export prints `<scene>: changed since its review: save it on its Pass 2 page` and removes the scene's
+     card. A listening-room tab opened before a change can still save its older texts over it: reload it first.
    - **Save speech rate** writes `<data>/review/speech-rate.json`; **Save T** writes `snap_t` to
      `<data>/review/pass2-config.json`. Pass 2 reads `speech-rate.json` and `pass2-config.json` on its next run.
      Delete `speech-rate.json` to go back to the provisional rate (`fallback_cps`, 15 characters a second), or

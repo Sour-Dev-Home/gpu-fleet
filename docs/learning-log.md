@@ -2434,3 +2434,5 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   which bytes existed. With the comparison broken to look at the file alone, it fails on seed 3 after 12 steps.
 - **Lesson:** when each review finds another route around a rule, the rule is about the wrong thing. State it about the
   data ("is it still what you saw?"), not about the routes.
+- **Third review:** 9 findings, none in the comparison itself. They were around it: what the record belongs to (the
+  draft too), a save landing between read and write, what an Undo brings back, the backup, and what the page says.

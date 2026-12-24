@@ -172,7 +172,7 @@ def test_after_stop_using_a_new_model_answer_can_be_started_from(make_client, ro
     ok(c, "stop")
     machine(room).write_bytes(raw)
     p = again(c)
-    assert p["draft"]["started_from"] == "pass2" and p["again"]["why"] is None
+    assert p["draft"]["started_from"] == "pass2" and p["again"] is None
     r = try_use(c)
     # the stopped hand file is not in this draft, so Use asks once and can be confirmed
     assert r.status_code == 409, r.text
@@ -336,7 +336,7 @@ def hand_bytes(room) -> set[bytes]:  # noqa: F811
 
 
 ACTIONS = ["use", "stop", "put-back", "again", "undo-use", "undo-stop", "undo-put-back",
-           "undo-again", "start"]  # fmt: skip
+           "undo-again", "start", "save"]  # fmt: skip
 
 
 def prepared(c, room, action):  # noqa: F811
@@ -360,6 +360,9 @@ def prepared(c, room, action):  # noqa: F811
         return action, {"base": p["draft_sha"]}
     if action == "put-back":
         return action, {"name": p["versions"][0]["name"], "state": p["state"]}
+    if action == "save":
+        entries = texts(p["draft"], {"card": {"brief": "Nets dry."}})
+        return action, {"base": p["draft_sha"], "entries": entries}
     if action == "again":
         return action, {"base": p["draft_sha"]}
     if action == "start":
@@ -586,3 +589,210 @@ def test_an_unreadable_pass2_is_never_overwritten(make_client, room, action):  #
     r = act(c, action, **body)
     assert r.status_code >= 400, r.text
     assert files_in(room) == before
+
+
+# ---- what was seen belongs to one draft ----
+
+
+def draft_path(room) -> Path:  # noqa: F811
+    return folder(room) / listen.DRAFT
+
+
+def test_the_old_draft_renamed_back_after_start_again_makes_use_ask(make_client, room):  # noqa: F811
+    c = make_client()
+    used(c)
+    script_change(room)
+    kept = again(c)["result"]["kept"]
+    files.replace(folder(room) / kept, draft_path(room))
+    asks(c)
+    assert state(c)["changed"] is True and state(c)["seen_draft"] is False
+
+
+def test_a_draft_restored_on_its_own_makes_use_ask_and_saving_it_does_not_free_it(
+    make_client,  # noqa: F811
+    room,  # noqa: F811
+):
+    c = make_client()
+    used(c)
+    earlier = draft_path(room).read_bytes()
+    use(c, save_over(c, state(c), BOATS))
+    draft_path(room).write_bytes(earlier)  # a restore from a backup, or a script
+    asks(c)
+    save_over(c, state(c), {"card": {"brief": "Nets dry."}})
+    asks(c)
+
+
+def test_a_save_keeps_use_silent_and_the_scene_s_token(make_client, room):  # noqa: F811
+    c = make_client()
+    used(c)
+    token = state(c)["state"]
+    p = save_over(c, state(c), BOATS)
+    assert p["state"] == token and p["changed"] is False and p["seen_draft"] is True
+    use(c, p)
+
+
+# ---- a page save landing while the editor works ----
+
+
+def landing(monkeypatch, name, then):
+    """then() runs once, right after editor.<name>: between what an action reads and what it writes."""
+    real, done = getattr(editor, name), []
+
+    def wrapped(*args, **kwargs):
+        out = real(*args, **kwargs)
+        if not done:
+            done.append(True)
+            then()
+        return out
+
+    monkeypatch.setattr(editor, name, wrapped)
+
+
+def page_row(room, store, target):  # noqa: F811
+    value = {"entries": {"card": {"brief": "Gulls rest."}}}
+    if target == pass2review.TEXTS:
+        value = {"entries": []}  # an approval with no edits
+    store.add(SCENE, target, "set", value, based_on=editor.sha_of(machine(room)))
+
+
+def test_an_unfinished_review_landing_before_use_swaps_is_not_vouched_for(
+    make_client,  # noqa: F811
+    room,  # noqa: F811
+    store,
+    monkeypatch,
+):
+    c = make_client()
+    used(c)
+    p = save_over(c, state(c), BOATS)
+    landing(monkeypatch, "hand_doc", lambda: page_row(room, store, pass2review.DRAFT_T))
+    use(c, p)
+    asks(c)
+
+
+def test_an_approval_of_the_model_s_file_landing_before_use_swaps_is_not_vouched_for(
+    make_client,  # noqa: F811
+    room,  # noqa: F811
+    store,
+    monkeypatch,
+):
+    c = make_client()
+    model_pass2(room, c)
+    p = save_over(c, ok(c, "start", **{"from": "model"}), BOATS)
+    landing(monkeypatch, "hand_doc", lambda: page_row(room, store, pass2review.TEXTS))
+    use(c, p)
+    asks(c)
+
+
+@pytest.mark.parametrize(("action", "at"), [("again", "_from_file"), ("put-back", "_kept_bytes")])
+def test_a_page_save_landing_during_start_again_or_put_back_leaves_use_asking(
+    make_client,  # noqa: F811
+    room,  # noqa: F811
+    store,
+    monkeypatch,
+    action,
+    at,
+):
+    c = make_client()
+    scene_with_a_kept_version(c)
+    p = state(c)
+    body = {"again": {"base": p["draft_sha"]},
+            "put-back": {"name": p["versions"][0]["name"], "state": p["state"]}}[action]  # fmt: skip
+    # state() above has run: the next call of `at` is the action's own
+    landing(monkeypatch, at, lambda: page_row(room, store, pass2review.DRAFT_T))
+    ok(c, action, **body)
+    asks(c)
+
+
+# ---- an Undo names the bytes it brings back ----
+
+
+def test_an_old_undo_does_not_restore_a_model_file_that_replaced_the_kept_one(
+    make_client,  # noqa: F811
+    room,  # noqa: F811
+):
+    c = make_client()
+    first = model_pass2(room, c)
+    second = json.dumps({**json.loads(first), "key": "k2"}, indent=1).encode()
+    machine(room).unlink()
+    used(c)
+    ok(c, "stop")  # a hand file is set aside throughout
+    results = []
+    for raw in (first, second):
+        if results:
+            ok(c, "stop")
+        machine(room).write_bytes(raw)  # pass 2 ran again
+        results.append(ok(c, "use", base=state(c)["draft_sha"], anyway=state(c)["state"])["result"])
+    old = results[0]
+    assert old["state"] == state(c)["state"]  # the scene's token cannot tell the two apart
+    assert (folder(room) / old["kept"]).read_bytes() == second
+    before = files_in(room)
+    r = act(c, "undo-use", **old)
+    assert r.status_code == 409 and "nothing undone" in r.json()["detail"], r.text
+    assert files_in(room) == before
+    ok(c, "undo-use", **results[1])
+    assert machine(room).read_bytes() == second
+
+
+@pytest.mark.parametrize("action", ["use", "stop", "put-back", "again"])
+def test_an_undo_is_refused_when_its_kept_file_has_other_bytes(make_client, room, action):  # noqa: F811
+    c = make_client()
+    scene_with_a_kept_version(c)
+    if action == "again":
+        save_over(c, state(c), {"card": {"brief": "Nets dry."}})
+    undo, body = do(c, action)
+    kept = folder(room) / body["kept"]
+    kept.write_bytes(kept.read_bytes() + b"\n")
+    if action != "again":  # a hand file set aside is part of the token: take today's
+        body = {**body, "state": state(c)["state"]}
+    before = files_in(room)
+    r = act(c, undo, **body)
+    assert r.status_code == 409 and "nothing undone" in r.json()["detail"], r.text
+    assert files_in(room) == before
+
+
+# ---- what the page is told ----
+
+
+def test_a_scene_split_by_hand_says_its_entries_are_not_today_s(make_client, room):  # noqa: F811
+    c = make_client()
+    used(c)
+    split_by_script(room)
+    assert state(c)["again"]["why"] == (
+        "This scene's entries are not today's: change its texts on its Pass 2 page."
+    )
+
+
+def test_no_record_for_this_draft_says_only_that_it_may_lack(make_client, room):  # noqa: F811
+    c = make_client()
+    used(c)
+    script_change(room)
+    p = state(c)
+    assert p["changed"] is True and p["seen_draft"] is True
+    (folder(room) / SEEN).unlink()
+    p = state(c)
+    assert p["changed"] is True and p["seen_draft"] is False
+
+
+def test_start_again_is_not_offered_when_it_would_make_the_same_draft(make_client, room):  # noqa: F811
+    c = make_client()
+    raw = model_pass2(room, c)
+    machine(room).unlink()
+    used(c)
+    ok(c, "stop")
+    machine(room).write_bytes(raw)
+    assert state(c)["again"] == {"why": None}
+    p = again(c)
+    assert p["changed"] is True and p["again"] is None and p["seen_draft"] is False
+    assert try_use(c, anyway=p["state"]).status_code == 200
+
+
+@pytest.mark.parametrize("name", ["pass2.hand.json", "pass2.before-hand.json"])
+def test_a_damaged_kept_file_is_listed_as_unreadable(make_client, room, name):  # noqa: F811
+    c = make_client()
+    used(c)
+    (folder(room) / name).write_bytes(b"{")
+    [v] = state(c)["versions"]
+    assert v["name"] == name and v["readable"] is False
+    ok(c, "stop")
+    listed = {x["name"]: x["readable"] for x in state(c)["versions"]}
+    assert listed[name] is False and sorted(listed.values()) == [False, True]

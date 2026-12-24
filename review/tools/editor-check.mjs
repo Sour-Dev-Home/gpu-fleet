@@ -202,11 +202,57 @@ try {
   await tap("#primary", "Started again from the scene's pass 2");
   check("Start again takes the file's texts, with Undo", await b.js("document.getElementById('ta-1-brief').value")
         === "A heron stands on the old step." && !!(await b.js("document.querySelector('#toast .undo')")), await toastText());
+  // the Undo would drop unsaved texts: it refuses, says what works, and keeps the Undo
+  const started = await b.js("document.getElementById('ta-0-brief').value");
+  await openRow(0);
+  await type(0, "brief", started + " Again.");
   await click(b, "#toast .undo");
+  await waitToast("Nothing undone");
+  check("Undo over unsaved texts says to take them back, and keeps the Undo",
+        (await toastText()).startsWith("Nothing undone: your unsaved changes would be lost. Take them back, then press Undo.")
+        && !!(await b.js("!!document.querySelector('#toast .undo')")), await toastText());
+  await type(0, "brief", started);
+  if (await b.js("!!document.querySelector('#toast .undo')")) await click(b, "#toast .undo");
+  else throw new Error("the Undo of Start again is gone");
   await waitToast("Undone.");
   t = await two();
   check("Undo brings the old draft back, and it asks", await b.js("document.getElementById('ta-1-brief').value")
         !== "A heron stands on the old step." && t.label === "Start again from the scene's pass 2", J(t));
+
+  // a refused Start again leaves the page working: its rows still open and close
+  await b.js(`(() => { const real = window.fetch; window.__realFetch = real;
+    window.fetch = async (u, o) => (!o || o.method !== 'POST') ? real(u, o)
+      : new Response(JSON.stringify({ detail: 'the draft changed in another tab: reload' }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } }); return 0; })()`);
+  await tap("#primary", "the draft changed in another tab");
+  await b.js("window.fetch = window.__realFetch; 0");
+  const expanded = () => b.js("document.querySelector('#entry-1 .rowbtn').getAttribute('aria-expanded')");
+  const was = await expanded();
+  await click(b, "#entry-1 .rowbtn");
+  check("after a refused Start again a row still opens and closes", (await expanded()) !== was && errors.length === 0,
+        `${was} -> ${await expanded()}; ${errors.join(" | ")}`);
+  errors.length = 0; // the stubbed refusal is not the page's error
+
+  // no record of what this draft has seen, and Start again would only make the same draft (ADR 0147)
+  await tap("#primary", "Started again from the scene's pass 2");
+  unlinkSync(join(dir, "pass2-draft.seen.json"));
+  await load();
+  t = await two();
+  check("no record for this draft: it only may lack changes, and Use anyway is the one primary",
+        t.fact === "This draft may be missing changes made to this scene" && t.label === "Use this draft anyway"
+        && t.second === "" && t.enabledPrimaries === 1, J(t));
+  writeFileSync(join(dir, "pass2.hand-9.json"), "{");
+  await load();
+  await click(b, "#versions summary");
+  const bad = await b.js(`(() => { const li = [...document.querySelectorAll('#version-list li')]
+      .find(x => x.textContent.startsWith('Unreadable'));
+    if (!li) return null;
+    const btn = li.querySelector('button'), why = document.getElementById(btn.getAttribute('aria-describedby'));
+    return { off: btn.disabled, why: why && !why.hidden ? why.textContent : '' }; })()`);
+  check("a damaged kept file is unreadable, Put back off with its reason",
+        bad && bad.off && bad.why === "It cannot be read.", J(bad));
+  unlinkSync(join(dir, "pass2.hand-9.json"));
+  await load();
   await tap("#stop-using", "Stopped using this draft");
   t = await two();
   check("no pass 2 in place: Use anyway is the only button, and the primary", t.label === "Use this draft anyway"

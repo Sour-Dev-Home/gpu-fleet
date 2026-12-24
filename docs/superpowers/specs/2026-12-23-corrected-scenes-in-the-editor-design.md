@@ -21,11 +21,11 @@ code and, where noted, measured on the real files (ids and counts only); none wa
 
 | Fact | Where |
 |---|---|
-| "In use" needs the draft's hash in the file's `based_on` and the scene as the draft saw it | function `payload`, `review/src/fleet_review/editor.py:492-494` |
-| Use asks when the scene is not as the draft saw it | function `use`, `review/src/fleet_review/editor.py:601-628` |
-| Use refuses entry ids that are not the scene's skeleton | function `hand_doc`, `review/src/fleet_review/editor.py:533-565` |
-| A draft can start again from the file in place, hand-made too | function `_from_file`, `review/src/fleet_review/editor.py:683-698` |
-| A changed scene's first button is Start again, with Use as a second one | function `primaryState`, `review/src/fleet_review/static/editor-plan.js:192-203` |
+| "In use" needs the draft's hash in the file's `based_on` and the scene as the draft saw it | function `payload`, `review/src/fleet_review/editor.py:506-508` |
+| Use asks when the scene is not as the draft saw it | function `use`, `review/src/fleet_review/editor.py:621-650` |
+| Use refuses entry ids that are not the scene's skeleton | function `hand_doc`, `review/src/fleet_review/editor.py:553-585` |
+| A draft can start again from the file in place, hand-made too | function `_from_file`, `review/src/fleet_review/editor.py:722-737` |
+| A changed scene's first button is Start again, with Use as a second one | function `primaryState`, `review/src/fleet_review/static/editor-plan.js:196-208` |
 | A changed scene is queued as "This scene changed after your review." | function `queue_items`, `review/src/fleet_review/pass2review.py:443-447` |
 | The export names a changed scene apart from one never reviewed | function `_scene_card_for`, `review/src/fleet_review/export.py:131-132` |
 | The check keeps its answers by text, looks and frames, not by cue id | function `judge`, `worker/src/fleet_worker/pass2/cuecheck.py:203-204` |
@@ -38,12 +38,14 @@ code and, where noted, measured on the real files (ids and counts only); none wa
 The app does not try to say which version is newer. It keeps what the draft saw and compares (ADR 0147 has the rules).
 
 - `pass2-draft.seen.json` holds the scene's state when the draft was made or last used: the file's hash, what its Pass 2
-  page shows where that differs, whether a model's file is reviewed, and the hand-made files set aside. Use asks when it
-  is missing or differs, and the page offers **Start again from the scene's pass 2** or **Use this draft anyway**.
+  page shows where that differs, whether a model's file is reviewed, and the hand-made files set aside, with the draft's
+  own hash. Use asks when it is missing, about another draft or differs, and the page offers **Start again from the
+  scene's pass 2** (unless that would only make the same draft) or **Use this draft anyway**.
 - Drafts made before this have none, so each asks once. No command has to run first.
 - **Start again** makes a new draft from the file in place with its page corrections and keeps the old one as
   `pass2-draft.old.json`.
-- Every change of `pass2.json` the editor makes sets aside what was there. **Earlier versions** puts one back.
+- Every change of `pass2.json` the editor makes sets aside what was there; only a model's file with nothing saved on it
+  may be replaced by a later one. **Earlier versions** puts a kept one back.
 - This does not help ch1-s001 until part 3 exists: its added cue is not in the skeleton, so it cannot start again, and
   Use refuses any draft that has other entries. Its texts are changed on its Pass 2 page.
 

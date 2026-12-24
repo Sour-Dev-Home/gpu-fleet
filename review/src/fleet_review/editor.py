@@ -24,15 +24,13 @@ DRAFT_STEM = "pass2-draft.old"  # the drafts Start again replaced
 BEFORE = f"{BEFORE_STEM}.json"
 ASIDE = f"{HAND_STEM}.json"
 FAILED_ASIDE = "pass2.failed-before-hand.json"  # the failed answer a Use moved aside (not deleted): Undo puts it back
-SEEN = (
-    "pass2-draft.seen.json"  # ADR 0147: the scene's state the draft was made from or last used at
-)
+SEEN = "pass2-draft.seen.json"  # ADR 0147: the draft's hash and the scene's state it last saw
 CHANGED_SINCE = "the scene changed since this draft: reload the page"
 RELOAD = "the scene changed after the page was loaded: reload the page"
 UNDO_REFUSED = "the scene changed since: nothing undone"
 UNREADABLE = "pass2.json cannot be read: fix or delete it"
 UNUSABLE = "pass2.json cannot be opened as a draft: change its texts on its Pass 2 page"
-SPLIT = "This scene was split by hand: change its texts on its Pass 2 page."
+SPLIT = "This scene's entries are not today's: change its texts on its Pass 2 page."
 SHAPE = frozenset({"schema", "extra", "duplicate", "field", "missing"})
 SAVE_REFUSES = SHAPE | {
     "importance"
@@ -222,22 +220,25 @@ def state_of(scene_dir: Path, scene: str, store) -> dict:
     """Everything about the scene that a Use could lose or silently undo."""
     path = scene_dir / listen.MACHINE
     raw = path.read_bytes() if path.is_file() else None
-    doc = None if raw is None else _parse(raw)
-    sha = None if raw is None else _sha(raw)
-    reviewed = (
-        doc is not None
-        and not pass2rules.is_hand(doc)
-        and any(
-            pass2review.effective_on(store, scene, t, sha)[0]
-            for t in (pass2review.TEXTS, pass2review.IMPORTANCE_T)
-        )
-    )
     return {
-        "file": sha,
-        "page": None if doc is None else _page(doc, sha, scene, store),
-        "reviewed": reviewed,
+        "file": None if raw is None else _sha(raw),
+        **_said_on(raw, scene, store),
         "aside": _aside(scene_dir),
     }
+
+
+def _said_on(raw: bytes | None, scene: str, store) -> dict:
+    """What the log holds on a file of these bytes: its page's texts where they differ, and whether a model's file is
+    reviewed."""
+    doc = None if raw is None else _parse(raw)
+    if doc is None:
+        return {"page": None, "reviewed": False}
+    sha = _sha(raw)
+    reviewed = not pass2rules.is_hand(doc) and any(
+        pass2review.effective_on(store, scene, t, sha)[0]
+        for t in (pass2review.TEXTS, pass2review.IMPORTANCE_T)
+    )
+    return {"page": _page(doc, sha, scene, store), "reviewed": reviewed}
 
 
 def _aside(scene_dir: Path) -> list[str]:
@@ -248,14 +249,23 @@ def token(state: dict) -> str:
     return _sha(json.dumps(state, sort_keys=True, separators=(",", ":")).encode("utf-8"))
 
 
+def _record(scene_dir: Path) -> dict | None:
+    """The seen file, only when it is about the draft that is there: another draft in its place (renamed back,
+    restored, written by a script) has seen nothing."""
+    try:
+        seen = json.loads((scene_dir / SEEN).read_bytes())
+    except (OSError, ValueError, RecursionError):
+        return None
+    sha = sha_of(scene_dir / listen.DRAFT)
+    return seen if isinstance(seen, dict) and sha and seen.get("draft") == sha else None
+
+
 def must_ask(scene_dir: Path, now: dict) -> bool:
     """Whether a Use needs a yes: the scene is not as the draft saw it. A missing or damaged record of that asks."""
     if now["file"] is None and not now["aside"]:
         return False  # nothing there to lose
-    try:
-        return json.loads((scene_dir / SEEN).read_bytes()) != now
-    except (OSError, ValueError, RecursionError):
-        return True
+    seen = _record(scene_dir)
+    return seen is None or {k: v for k, v in seen.items() if k != "draft"} != now
 
 
 def _forget(scene_dir: Path) -> None:
@@ -266,7 +276,8 @@ def _forget(scene_dir: Path) -> None:
 
 
 def _saw(scene_dir: Path, state: dict) -> None:
-    listen.write_json_atomic(scene_dir / SEEN, state)
+    """Records that the draft now there has seen this state. The draft is always written first."""
+    listen.write_json_atomic(scene_dir / SEEN, {**state, "draft": sha_of(scene_dir / listen.DRAFT)})
 
 
 # ---- set-aside files ----
@@ -450,7 +461,10 @@ def save(ctx: listen.Context, cfg: dict, base, entries) -> list[dict]:
     refused = [p for p in found if p["code"] in SAVE_REFUSES]
     if refused:
         raise EditError(400, "; ".join(p["message"] for p in refused))
+    seen = _record(ctx.scene_dir)  # for the draft being saved over: only its own record moves on
     listen.write_json_atomic(ctx.scene_dir / listen.DRAFT, listen.apply_entries(doc, entries))
+    if seen is not None:
+        _saw(ctx.scene_dir, seen)  # after the draft: a failure between leaves Use asking
     return found
 
 
@@ -468,11 +482,11 @@ def payload(ctx: listen.Context, cfg: dict, cps: float, store) -> dict:
     hand = pass2rules.is_hand(machine)
     checks = listen.checks_v2(ctx, draft, cfg) if draft is not None else None
     changed = draft is not None and must_ask(ctx.scene_dir, now)
-    again = None  # no draft or no file: nothing to start again from
+    again = None  # no draft, no file, or it would only make this draft: nothing to start again from
     if draft is not None and machine is not None:
         try:
-            _from_file(ctx, cfg, cps, store)
-            again = {"why": None}
+            if _content(_from_file(ctx, cfg, cps, store)) != _content(draft):
+                again = {"why": None}
         except EditError as e:
             again = {"why": str(e)}
     return {
@@ -493,6 +507,7 @@ def payload(ctx: listen.Context, cfg: dict, cps: float, store) -> dict:
             hand and draft is not None and machine.get("based_on") == sha and not changed
         ),
         "changed": changed,
+        "seen_draft": _record(ctx.scene_dir) is not None,  # whether "changed since" can be said
         "state": token(now),
         "file": machine is not None,
         "again": again,
@@ -512,6 +527,11 @@ def payload(ctx: listen.Context, cfg: dict, cps: float, store) -> dict:
         "save_refuses": sorted(SAVE_REFUSES),
         "soft": sorted(SOFT),
     }
+
+
+def _content(draft: dict) -> dict:
+    """A draft but for where it says it started from."""
+    return {k: v for k, v in draft.items() if k != "started_from"}
 
 
 def _no_script(ctx: listen.Context, doc: dict) -> bool:
@@ -607,7 +627,7 @@ def use(ctx: listen.Context, cfg: dict, cps: float, base, anyway, store) -> dict
         raise EditError(404, "no draft for this scene")
     if base != sha:
         raise EditError(409, CHANGED)
-    _in_place(ctx.scene_dir)  # an unreadable file is refused whatever the answer
+    old = _in_place(ctx.scene_dir)[0]  # an unreadable file is refused whatever the answer
     scene = ctx.view.borders.scene
     now = state_of(ctx.scene_dir, scene, store)
     if anyway is not None and anyway != token(now):
@@ -624,8 +644,10 @@ def use(ctx: listen.Context, cfg: dict, cps: float, base, anyway, store) -> dict
         aside.unlink(missing_ok=True)  # one left by a Use that was never undone is not this Use's
     # from what was written, never re-read from the log: a page Save landing meanwhile is not vouched for
     seen = {"file": _sha(out), "page": None, "reviewed": False, "aside": _aside(ctx.scene_dir)}
-    _saw(ctx.scene_dir, seen)
-    return {"state": token(seen), "kept": kept}
+    # one that landed on the replaced file after it was read: nothing is recorded, so the next Use asks
+    if _said_on(old, scene, store) == {k: now[k] for k in ("page", "reviewed")}:
+        _saw(ctx.scene_dir, seen)
+    return {"state": token(seen), **_kept_as(ctx.scene_dir, kept)}
 
 
 def _same_state(ctx: listen.Context, store, shown, status: str) -> None:
@@ -640,13 +662,26 @@ def _kept_bytes(scene_dir: Path, name: str) -> bytes:
     return (scene_dir / name).read_bytes()
 
 
-def undo_swap(ctx: listen.Context, store, action: str, shown, kept) -> None:
+def _kept_as(scene_dir: Path, name: str | None) -> dict:
+    """What an Undo sends back to get a kept file: its name and hash. A numbered name can be written over later."""
+    return {"kept": name, "kept_sha": None if name is None else sha_of(scene_dir / name)}
+
+
+def _same_kept(scene_dir: Path, name: str, sha) -> None:
+    if sha_of(scene_dir / name) != sha or sha is None:
+        raise EditError(409, f"{name} changed since: nothing undone")
+
+
+def undo_swap(ctx: listen.Context, store, action: str, shown, kept, kept_sha) -> None:
     """Undo of Use, Stop using or Put back: kept (None: no file) comes back and what is in place is set aside."""
     named = _is_name(HAND_STEM, kept) or (action != "undo-stop" and _is_name(BEFORE_STEM, kept))
     if not (named or (kept is None and action != "undo-stop")):
         raise EditError(400, "kept must name a file the action set aside")
     _same_state(ctx, store, shown, UNDO_REFUSED)
-    raw = None if kept is None else _kept_bytes(ctx.scene_dir, kept)
+    raw = None
+    if kept is not None:
+        raw = _kept_bytes(ctx.scene_dir, kept)
+        _same_kept(ctx.scene_dir, kept, kept_sha)
     swap(ctx.scene_dir, ctx.view.borders.scene, store, raw)
     if action != "undo-use":
         return
@@ -663,7 +698,12 @@ def stop(scene_dir: Path, scene: str, store) -> dict:
     _, doc = _in_place(scene_dir)
     if doc is None or not pass2rules.is_hand(doc):
         raise EditError(409, "pass2.json is not hand-made")
-    return {"kept": swap(scene_dir, scene, store, None)}
+    return _kept_as(scene_dir, swap(scene_dir, scene, store, None))
+
+
+def _readable(doc: dict | None) -> bool:
+    """Whether a kept file can be put back."""
+    return doc is not None and not listen._problem_of(doc, True)
 
 
 def put_back(ctx: listen.Context, store, name, shown) -> dict:
@@ -672,12 +712,11 @@ def put_back(ctx: listen.Context, store, name, shown) -> dict:
         raise EditError(400, "name must be a kept version")
     _same_state(ctx, store, shown, RELOAD)
     raw = _kept_bytes(ctx.scene_dir, name)
-    doc = _parse(raw)
-    if doc is None or listen._problem_of(doc, True):
+    if not _readable(_parse(raw)):
         raise EditError(409, f"{name} cannot be read: nothing changed")
     if _in_place(ctx.scene_dir)[0] == raw:
         raise EditError(409, f"{name} is already the scene's pass 2")
-    return {"kept": swap(ctx.scene_dir, ctx.view.borders.scene, store, raw)}
+    return _kept_as(ctx.scene_dir, swap(ctx.scene_dir, ctx.view.borders.scene, store, raw))
 
 
 def _from_file(ctx: listen.Context, cfg: dict, cps: float, store) -> dict:
@@ -711,10 +750,10 @@ def start_again(ctx: listen.Context, cfg: dict, cps: float, base, store) -> dict
     _forget(ctx.scene_dir)
     kept = set_aside(ctx.scene_dir, DRAFT_STEM, path.read_bytes())
     _new_draft(ctx, new, seen, from_file=True)
-    return {"sha": sha_of(path), "kept": kept}
+    return {"sha": sha_of(path), **_kept_as(ctx.scene_dir, kept)}
 
 
-def undo_again(ctx: listen.Context, store, shown, sha, kept) -> None:
+def undo_again(ctx: listen.Context, store, shown, sha, kept, kept_sha) -> None:
     """The kept draft comes back, with no record of what it has seen. Refused once the new one was used or changed."""
     if not _is_name(DRAFT_STEM, kept):
         raise EditError(400, "kept must name a kept draft")
@@ -722,6 +761,7 @@ def undo_again(ctx: listen.Context, store, shown, sha, kept) -> None:
     path = ctx.scene_dir / listen.DRAFT
     if not isinstance(sha, str) or sha_of(path) != sha or not (ctx.scene_dir / kept).is_file():
         raise EditError(409, "the draft changed since: nothing undone")
+    _same_kept(ctx.scene_dir, kept, kept_sha)
     _forget(ctx.scene_dir)
     files.replace(ctx.scene_dir / kept, path)
 
@@ -753,10 +793,12 @@ def versions(scene_dir: Path, scene: str, store) -> list[dict]:
         raw = p.read_bytes()
         if raw != current:
             made = datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+            doc = _parse(raw)
             out.append(
                 {
                     "name": p.name,
-                    "hand": pass2rules.is_hand(_parse(raw)),
+                    "readable": _readable(doc),
+                    "hand": pass2rules.is_hand(doc),
                     "date": made,
                     "hidden": _hidden(rows, _sha(raw)),
                 }
@@ -768,13 +810,13 @@ ACTIONS = {
     "start": {"action", "from"},
     "save": {"action", "base", "entries"},
     "use": {"action", "base", "anyway"},
-    "undo-use": {"action", "state", "kept"},
+    "undo-use": {"action", "state", "kept", "kept_sha"},
     "stop": {"action"},
-    "undo-stop": {"action", "state", "kept"},
+    "undo-stop": {"action", "state", "kept", "kept_sha"},
     "put-back": {"action", "name", "state"},
-    "undo-put-back": {"action", "state", "kept"},
+    "undo-put-back": {"action", "state", "kept", "kept_sha"},
     "again": {"action", "base"},
-    "undo-again": {"action", "state", "sha", "kept"},
+    "undo-again": {"action", "state", "sha", "kept", "kept_sha"},
 }
 
 
@@ -803,9 +845,11 @@ def act(ctx: listen.Context, cfg: dict, cps: float, body: dict, store) -> dict:
         elif action == "again":
             result = start_again(ctx, cfg, cps, body.get("base"), store)
         elif action == "undo-again":
-            undo_again(ctx, store, body.get("state"), body.get("sha"), body.get("kept"))
+            state, sha = body.get("state"), body.get("sha")
+            undo_again(ctx, store, state, sha, body.get("kept"), body.get("kept_sha"))
         else:
-            undo_swap(ctx, store, action, body.get("state"), body.get("kept"))
+            state, kept = body.get("state"), body.get("kept")
+            undo_swap(ctx, store, action, state, kept, body.get("kept_sha"))
         if action in ("stop", "put-back", "again"):  # what the Undo sends back; use made its own
             result["state"] = token(state_of(ctx.scene_dir, scene, store))
         try:
@@ -814,5 +858,5 @@ def act(ctx: listen.Context, cfg: dict, cps: float, body: dict, store) -> dict:
             # the action is done and committed: answer success with the state degraded to empty (the page shows
             # the reason and offers a reload), never a 500 after a write
             return {"draft": None, "draft_sha": None, "draft_error": str(e), "sources": {}, "hand": False,
-                    "in_use": False, "changed": False, "state": None, "file": False, "again": None, "versions": [],
+                    "in_use": False, "changed": False, "seen_draft": False, "state": None, "file": False, "again": None, "versions": [],
                     "checks": None, "problems": [], "result": result}  # fmt: skip

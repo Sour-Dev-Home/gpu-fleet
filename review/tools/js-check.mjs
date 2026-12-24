@@ -1923,7 +1923,7 @@ test("editor: Use anyway obeys the problem checks, Start again its own reason (A
   assert.deepStrictEqual(changed({ hard: 2 }).second,
     { label: ANYWAY, disabled: true, why: "2 entries still have problems." });
   assert.equal(changed({ noScript: true }).second.why, EP.NO_SCRIPT);
-  const split = "This scene was split by hand: change its texts on its Pass 2 page.";
+  const split = "This scene's entries are not today's: change its texts on its Pass 2 page.";
   assert.deepStrictEqual(changed({ againWhy: split }), { act: "again", label: AGAIN, disabled: true, why: split,
     second: { label: ANYWAY, disabled: false, why: "" } });
 });
@@ -1932,6 +1932,11 @@ test("editor: with no file in place, Use anyway is the only and primary button (
   assert.deepStrictEqual(changed({ file: false }), { act: "anyway", label: ANYWAY, disabled: false, why: "" });
   assert.deepStrictEqual(changed({ file: false, hard: 1 }),
     { act: "anyway", label: ANYWAY, disabled: true, why: "1 entry still has problems." });
+});
+
+test("editor: with no record for this draft the fact only says it may lack changes (ADR 0147)", () => {
+  assert.equal(EP.changedFact({ seen_draft: true }), "This scene changed since this draft");
+  assert.equal(EP.changedFact({ seen_draft: false }), "This draft may be missing changes made to this scene");
 });
 
 test("editor: unsaved texts keep Save the one button on a changed scene (ADR 0147)", () => {
