@@ -2329,7 +2329,7 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   kept the judge's verdict. A no now names the right verdict, and that verdict decides (ADR 0144). Lesson: when a
   person's answer has more than two possible reasons, record the reason, not a yes or no.
 
-## 2026-12-22: cues that speak before the picture (ADR 0145, Proposed)
+## 2026-12-22: cues that speak before the picture (ADR 0145)
 
 - **What was heard:** the maintainer played chapter 1 scene 1 in the game and judged 4 of the first 6 cues early. A cue
   sat at the start of its first shot (ADR 0115), and what it named often appeared later in that shot or the next one.
@@ -2358,7 +2358,7 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   frames of the next shots, so looks 8 s apart counted as agreeing and could start a rewording. Now only the cue's own
   shots widen it. Lesson: review the fix round too; a fix is new code.
 
-## 2026-12-22: a cue on a cut freezes the shot before (ADR 0145 margin, ADR 0146, both Proposed)
+## 2026-12-22: a cue on a cut freezes the shot before (ADR 0145 margin, ADR 0146)
 
 - **Failure heard in the game:** cues placed exactly on a camera cut still sounded early. The game's movie cuts 1-2
   frames (0.03 to 0.07 s) after our cut times and the mod stops 0.01 to 0.04 s after a cue's time, so the movie froze on
@@ -2410,4 +2410,6 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   so the 5 s limit counted from there: a cue could move 9.5 s. The limits now count from where the cue was. All five
   saved files go through one loader, so a new kind of damage is handled in one place. Lesson: a fix needs a review as
   much as the code it fixes.
-- **Not done yet:** the margin has not been heard in the game.
+- **Heard in the game** (2026-12-23): the maintainer accepted chapter 1's cards to ship and reported no cue early or late.
+  In the scene measured, essential stops came 0.00 to 0.04 s after their times. Not answered: whether the one stop inside
+  a spoken line cuts a word.

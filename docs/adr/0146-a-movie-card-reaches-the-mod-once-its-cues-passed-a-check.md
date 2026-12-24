@@ -1,6 +1,6 @@
 # 0146. A movie card reaches the mod only once its cues passed a check on the frames
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-23)
 **Date:** 2026-12-22
 **Builds on:** [0113](0113-the-export-writes-a-folder-the-mod-can-read.md) (it holds back some of those cards),
 [0145](0145-a-movie-cue-is-timed-by-what-is-on-screen.md), [0144](0144-the-maintainers-spot-check-verdict-replaces-the-judges.md)

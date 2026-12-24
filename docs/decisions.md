@@ -559,8 +559,8 @@ named in the entry.
 - **Do descriptions go to Anthropic?** Chosen: only these exceptions, all through Claude Code on the subscription: Sonnet
   writes shot descriptions from frames (0104), writes pass 2 one call per scene (0106), matches the cast with a movie
   scene's shot descriptions (0112), times movie cues from frames, the cue's text, the looks of the people it names and, to
-  reword it, the shot descriptions (0145, Proposed), checks them before export from frames, the text and those looks, and
-  compares a movie scene's old and new cue texts for lost details (both 0146, Proposed). The reference set's judge also
+  reword it, the shot descriptions (0145), checks them before export from frames, the text and those looks, and
+  compares a movie scene's old and new cue texts for lost details (both 0146). The reference set's judge also
   sends a scene's reference and draft texts with its shot descriptions (0134). Give up: derived text leaves the maintainer's machines for those steps, a
   seed, and, on a limit, the chapter does not finish (no automatic fallback to the 8B). Chosen over: the local 8B (58%
   at best on the answer key) and the metered API. Opus (83%) was rejected for now: about 8 points of recall for the
@@ -628,12 +628,12 @@ named in the entry.
   reveal" stays a review judgement. Rejected: ducking the dialogue, dropping detail cues, a code rule for reveals.
   [0114](adr/0114-pass2-v7-movie-cues-are-full-sentences-and-a-cue-too-small-for-one-joins-its-neighbour.md),
   [0115](adr/0115-pass2-v8-movie-cues-at-their-shot-one-per-moment-setup-only-cards.md)
-- **When is a movie cue spoken? (Proposed)** Chosen: a step after pass 2 looks at the frames, the model names the frame
+- **When is a movie cue spoken?** Chosen: a step after pass 2 looks at the frames, the model names the frame
   where each thing shows, code sets the time, a second look confirms a change, and a cue that cannot wait is reworded.
   Give up: frame calls per cue, and a cue the first look wrongly keeps is not asked again. Rejected: shot starts only,
   one look, moving however far it takes. Every cue also sits at least 0.2 s after its cut, because the game cuts a little
   after our cut times; give up that 0.2 s. [0145](adr/0145-a-movie-cue-is-timed-by-what-is-on-screen.md)
-- **What must hold before a movie card reaches the mod? (Proposed)** Chosen: a check of the card as exported: the frames
+- **What must hold before a movie card reaches the mod?** Chosen: a check of the card as exported: the frames
   around each cue in one shot, Sonnet finding what the short text names, a second call before a failure, and the
   maintainer may accept a failed cue (for that cue on that footage only). Give up: a second command and a second
   export, and no card until it has run.

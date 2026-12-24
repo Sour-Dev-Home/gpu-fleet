@@ -133,8 +133,8 @@ machine, not as a fleet job (runbook, "Pass 2 v2: the runner").] The cast sugges
 [0112](adr/0112-claude-suggests-who-is-in-a-movie-scene.md) send a movie scene's shot descriptions to Anthropic the same way.
 Three more steps send derived text there: the reference-set judge
 ([0134](adr/0134-sonnet-judges-drafts-against-an-approved-reference-set.md)), `fleet-pass2 timing`
-([0145](adr/0145-a-movie-cue-is-timed-by-what-is-on-screen.md), Proposed) and `fleet-pass2 check`
-([0146](adr/0146-a-movie-card-reaches-the-mod-once-its-cues-passed-a-check.md), Proposed). The last two also send frames.
+([0145](adr/0145-a-movie-cue-is-timed-by-what-is-on-screen.md)) and `fleet-pass2 check`
+([0146](adr/0146-a-movie-card-reaches-the-mod-once-its-cues-passed-a-check.md)). The last two also send frames.
 `CLAUDE.md` ("Decisions already made") lists what each one sends.
 
 ## Boundary crossings

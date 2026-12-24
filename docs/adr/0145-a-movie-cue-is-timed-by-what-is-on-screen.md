@@ -1,6 +1,6 @@
 # 0145. A movie cue is timed by what is on screen
 
-**Status:** Proposed (the maintainer approved building it as a pull request on hold, 2026-12-22)
+**Status:** Accepted (maintainer, 2026-12-23, after hearing the corrected chapter 1 cards in the game)
 **Date:** 2026-12-22
 **Amends:** [0115](0115-pass2-v8-movie-cues-at-their-shot-one-per-moment-setup-only-cards.md) (its "cue time from shot
 starts only" choice)
@@ -90,7 +90,8 @@ filtered again (pass 2 checked it, and a reviewer may have changed it since).
   afresh. `--report` prints what it would do.
 - The calls and frames of a chapter are not yet measured for this command. The `::limits` readings show while the
   pipeline runs it, but its tokens are not in the Pass 2 row's count.
-- Not yet heard in the game.
+- Heard in the game on 2026-12-23 (chapter 1's cards): accepted to ship, and no cue was reported early or late. In the
+  scene measured, the movie stopped 0.00 to 0.04 s after each essential cue's time.
 
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |
