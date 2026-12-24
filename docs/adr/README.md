@@ -119,7 +119,7 @@ updated to point to it.
 | [0112](0112-claude-suggests-who-is-in-a-movie-scene.md) | Claude matches the cast with each movie scene's shot descriptions, as suggestions the reviewer answers on the cast page (amends 0097, 0106 and 0110) | Accepted |
 | [0113](0113-the-export-writes-a-folder-the-mod-can-read.md) | The export also writes `<chapter>/scene-cards/<event>/`, named and typed the way the mod reads it (amends 0067) | Accepted |
 | [0114](0114-pass2-v7-movie-cues-are-full-sentences-and-a-cue-too-small-for-one-joins-its-neighbour.md) | Pass 2 v7: a movie cue is one full sentence, and a cue too small for one joins the nearest cue with room (amends 0105 and 0113) | Partly superseded by 0115 |
-| [0115](0115-pass2-v8-movie-cues-at-their-shot-one-per-moment-setup-only-cards.md) | Pass 2 v8: a movie cue sits at its shot, one cue per moment with no gap limit, and the card is the setup only (supersedes 0114 in part; amends 0113) | Accepted |
+| [0115](0115-pass2-v8-movie-cues-at-their-shot-one-per-moment-setup-only-cards.md) | Pass 2 v8: a movie cue sits at its shot, one cue per moment with no gap limit, and the card is the setup only (supersedes 0114 in part; amends 0113) | Accepted, amended by 0145 |
 | [0116](0116-a-scene-with-open-on-screen-answers-is-flagged-and-not-exported.md) | A scene whose cast has open on-screen answers is flagged and not exported (amends 0112 and 0113) | Accepted |
 | [0117](0117-claude-agent-briefs-run-as-fleet-jobs.md) | Claude agent briefs run as fleet jobs on the maintainer's other machines: an `agent-brief` job type, headless auto mode with the project's own config, serial groups, local builds rebuilt from git | Accepted |
 | [0118](0118-a-worker-token-is-made-on-its-own-machine.md) | A worker token can be made on its own machine; `registry.ps1 add -Sha256` registers only its hash (amends 0058) | Accepted |
@@ -149,6 +149,8 @@ updated to point to it.
 | [0142](0142-a-job-stopped-at-its-time-limit-pushes-its-commits.md) | A job stopped at its time limit pushes its existing commits to its branch, without a PR and without committing uncommitted edits (amends 0129) | Accepted |
 | [0143](0143-the-reference-bar-accepts-concise-3-and-one-partial.md) | The reference bar accepts concise 3 of 5 and one partly covered cue per scene; no false claims stays (amends 0134) | Accepted |
 | [0144](0144-the-maintainers-spot-check-verdict-replaces-the-judges.md) | A spot check "no" names the right verdict, which replaces the judge's in the gate; every claim judged false is asked; unneeded claims are counted (amends 0134) | Accepted |
+| [0145](0145-a-movie-cue-is-timed-by-what-is-on-screen.md) | `fleet-pass2 timing` places each movie cue when what its brief names is on screen: Sonnet names the frame, code sets the time, two looks before a move, a rewording when a move will not do, and every cue at least 0.2 s after its cut (amends 0115) | Accepted |
+| [0146](0146-a-movie-card-reaches-the-mod-once-its-cues-passed-a-check.md) | A movie card reaches the mod only once `fleet-pass2 check` passed for exactly its cues: a cut rule in code, Sonnet on the frames, a second call before a failure, the maintainer may accept, and what a new wording dropped is noted | Accepted |
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
 Template: Status, Date, Context, Decision, Consequences, Trade-offs (a table: Chosen, Rejected, What we give up,

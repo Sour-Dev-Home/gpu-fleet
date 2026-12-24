@@ -22,6 +22,7 @@ FLAG_WORDS = {
     "join-low": "Pass 2 was not sure which frames go with this line.",
     "silent-unsure": "The model was not sure this moment is quiet.",
     "cue-over-speech": "A voice runs over this cue's shots: it sits at the end of that line, not in a silence.",  # ADR 0115
+    "cue-early": "This cue may name something before it is on screen: check it on the video.",  # ADR 0145
     "gap-overflow": "The brief may run into the next voice.",
     "over-cap": "A text is longer than its cap: shorten it before export.",  # ADR 0096; the counter shows which
     "fragment": "A cue is not a full sentence: rewrite it before export.",  # ADR 0114
@@ -32,6 +33,7 @@ FLAG_WORDS = {
 QUIET_FLAGS = (
     "silent-unsure",
     "cue-over-speech",
+    "cue-early",
 )  # flags whose reasons name a quiet moment by its id
 IMPORTANCE_WORDS = (("essential", "Essential", "E"), ("detail", "Detail", "D"))
 VERDICT_WORDS = (("correct", "Correct", "1"), ("wrong", "Wrong", "2"), ("unsure", "Unsure", "3"))

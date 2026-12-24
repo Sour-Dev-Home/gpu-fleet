@@ -21,7 +21,7 @@ from fleet_review.pipeline_state import Fact
 MARKER = "PLANTED-ADMIN-TOKEN-0123456789abcdefghijklmn"
 ENV = {"FLEET_BROKER_URL": "https://broker.test"}
 SCENE = [{"scene": "ch1-s001", "done": 0, "total": 3}, {"scene": "ch1-s002", "done": 0, "total": 2}]
-KINDS = ("--requeue", "fleet-enqueue", "wait", "fetch", "shots", "bible", "fleet-describe", "fleet-pass2", "export", "run")  # fmt: skip
+KINDS = ("--requeue", "fleet-enqueue", "wait", "fetch", "shots", "bible", "fleet-describe", "timing", "fleet-pass2", "export", "run")  # fmt: skip
 
 
 def hook(step, done, total, item=""):
@@ -765,6 +765,79 @@ def test_a_cast_changed_after_pass_2_reopens_it(data, store, monkeypatch):
         data, "ch1-s002", producer="hand"
     )  # the scene editor has its own flag for this (ADR 0102)
     assert done() == [0, 1, 0]
+
+
+def test_pass_2_times_the_cues_after_writing_and_before_review(tmp_path):  # ADR 0145
+    told = [{"scene": "ch1-s001", "done": 0, "total": 1}]
+    spawn = Spawn()
+
+    def facts(chapter):  # what needs timing is known only once the texts are written
+        late = ("ch1-s002", "ch1-s003") if "fleet-pass2" in spawn.kinds() else ()
+        return facts_at("pass2", pass2=Fact(0, 1, told, to_time=late))
+
+    r = pipeline.ChapterRunner(tmp_path, tmp_path / "table", facts, spawn=spawn, env=ENV)
+    assert go(r, "pass2")["status"] != "failed"
+    assert spawn.kinds() == ["export", "fleet-pass2", "timing"]
+    argv = spawn.calls[-1][1]
+    assert argv[argv.index("--chapter") + 1] == "ch1" and "--table" in argv
+    assert "--report" not in argv
+    scenes = [argv[i + 1] for i, a in enumerate(argv) if a == "--scene"]
+    assert scenes == ["ch1-s002", "ch1-s003"]
+
+
+def test_pass_2_runs_no_timing_when_no_scene_needs_it(tmp_path):
+    told = [{"scene": "ch1-s001", "done": 0, "total": 1}]
+    r, spawn = make(tmp_path, facts_at("pass2", pass2=Fact(0, 1, told)))
+    assert go(r, "pass2")["status"] != "failed"
+    assert spawn.kinds() == ["export", "fleet-pass2"]
+
+
+@pytest.mark.parametrize("rc", [1, 3])
+def test_a_timing_that_failed_does_not_fail_pass_2(tmp_path, rc):
+    told = [{"scene": "ch1-s001", "done": 0, "total": 1}]
+    spawn = Spawn(rc={"timing": rc})
+    facts = facts_at("pass2", pass2=Fact(0, 1, told, to_time=("ch1-s001",)))
+    r, _ = make(tmp_path, facts, spawn)
+    go(r, "pass2")
+    assert r._saved("ch1")["pass2"]["status"] == "done" and "timing" in spawn.kinds()
+
+
+def test_pass_2_names_the_movies_whose_cue_times_were_not_checked(data, store):
+    fact = lambda: disk(data, store)["pass2"]
+    for s in SCENES:
+        written(data, s["scene"], kind=s["kind"])
+    movies = [s["scene"] for s in SCENES if s["kind"] == "movie"]
+    assert movies and fact().note.startswith(f"Cue times not checked: {', '.join(movies)}.")
+    command = "fleet-pass2 timing --data <data> --chapter ch1 --table <table>"
+    assert command + "".join(f" --scene {s}" for s in movies) in fact().note
+    assert fact().to_time == tuple(movies) and "saved review" not in fact().note
+    done = {"version": "timing-v2", "complete": True, "cues": []}
+    for s in movies:  # a complete record of an older version is not timed
+        written(data, s, kind="movie", timing={**done, "version": "timing-v1"})
+    assert fact().to_time == tuple(movies)
+    for s in movies:
+        written(data, s, kind="movie", timing=done)
+    assert fact().note is None and fact().to_time == ()
+    written(data, movies[0], kind="movie", timing={**done, "complete": False})
+    assert movies[0] in fact().note and fact().to_time == (movies[0],)
+    written(data, movies[0], kind="movie", producer="hand")  # timing never changes it
+    assert fact().note is None and fact().to_time == ()
+
+
+@pytest.mark.parametrize("target", ["pass2", "pass2.importance", "pass2.verdict", "pass2.draft"])
+def test_a_movie_with_a_saved_review_is_never_timed_by_the_pipeline(data, store, target):
+    for s in SCENES:
+        written(data, s["scene"], kind=s["kind"])
+    movies = [s["scene"] for s in SCENES if s["kind"] == "movie"]
+    sha = hashlib.sha256((data / movies[0] / "pass2.json").read_bytes()).hexdigest()
+    store.add(movies[0], target, "set", {"entries": []}, based_on=sha)
+    got = disk(data, store)["pass2"]
+    assert got.to_time == tuple(movies[1:])
+    assert f"{movies[0]} has a saved review" in got.note
+    assert f"--scene {movies[0]}" not in got.note  # pasting the command must not make it stale
+    assert all(f"--scene {s}" in got.note for s in movies[1:])
+    written(data, movies[0], kind="movie", again=True)  # written again: not the reviewed file
+    assert movies[0] in disk(data, store)["pass2"].to_time
 
 
 def test_a_drafted_cast_waits_for_the_reviewer(data, store):

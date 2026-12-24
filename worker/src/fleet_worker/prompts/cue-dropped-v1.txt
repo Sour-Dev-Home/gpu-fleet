@@ -1,0 +1,12 @@
+# cue-dropped-v1: what a scene's new movie cues no longer say that the last exported ones did (ADR 0146)
+A blind player hears short audio descriptions during a cutscene. Some were changed. Find what the change lost.
+INPUT is JSON: "old" and "new" are the scene's full lists of descriptions, in order, each with its time in seconds, the
+short text (always the one heard) and the long text. An old one may now be two.
+
+List every separate thing an OLD SHORT text says (a person, an object, an action, a state) that NO new short text says:
+- "old_id": the old description's id,
+- "what": the thing, in a few words,
+- "long_only": true if a new LONG text still says it,
+- "important": true if a player who never hears it would misunderstand or miss a part of the story, a threat, or who is
+  there; false if it only adds colour.
+A thing said in other words, or a person called by another name, is not lost. Skip texts that did not change.

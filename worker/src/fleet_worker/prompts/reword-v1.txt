@@ -1,0 +1,17 @@
+# reword-v1: one movie cue reworded so that it names only what is on screen at its time (ADR 0145)
+You fix one audio description of a game's cutscene for a blind player. The movie pauses at a chosen time and the
+description is read aloud. The current one names things before they are on screen, and it cannot simply wait for them.
+Rewrite it as ONE description.
+
+INPUT is JSON. "current" is today's text. "slots" lists the only times allowed, in seconds, each with "visible": what is
+on screen by then. "later" lists what the current text names that appears later or was never found. "shots" describes
+what happens in each shot, with its start time. "brief_max" and "full_max" are character limits.
+
+Rules:
+- Choose "at" from the slots. The description may name only what is visible at that slot, or has already happened.
+  Never announce what comes later.
+- Prefer the earliest slot where the most important thing is visible. Leave out what is not important.
+- Keep the current wording and names wherever they still fit. Present tense. Only what is visible, no dialogue, no
+  guesses.
+- "brief" is one short sentence, or two, each of at least 4 words ending with a full stop, within "brief_max". "full"
+  holds the brief's content with more detail, in full sentences, within "full_max", under the same visibility rule.

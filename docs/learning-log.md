@@ -2328,3 +2328,88 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   reported it as "the claim is accurate". They meant "true, but irrelevant". The answer also changed nothing: the gate
   kept the judge's verdict. A no now names the right verdict, and that verdict decides (ADR 0144). Lesson: when a
   person's answer has more than two possible reasons, record the reason, not a yes or no.
+
+## 2026-12-22: cues that speak before the picture (ADR 0145)
+
+- **What was heard:** the maintainer played chapter 1 scene 1 in the game and judged 4 of the first 6 cues early. A cue
+  sat at the start of its first shot (ADR 0115), and what it named often appeared later in that shot or the next one.
+- **What was built:** `fleet-pass2 timing`. Sonnet says in which frame each thing first shows, code turns that into a
+  time, a second look confirms a change, and a cue that cannot wait is reworded and looked at again.
+- **Numbers, trial on all 69 chapter 1 movie cues:** 21 fine; 22 could simply move; 22 whose later time falls past their
+  shots, next to the following cue or more than 5 s away; 4 naming something never found. Of 22 moves looked at twice,
+  one pair differed by 3 s and one second look found nothing, so one look is not enough.
+- **Failure: the whole cast's looks were sent with a cue.** People were matched on any word of their label, and a word
+  such as "with" matched everyone. Looks now go only for a person the text names, by script name or the whole label, and
+  with the name, without which the model cannot tell which look is whose.
+- **One answer the maintainer first disputed was right.** For one cue the maintainer said it was early; on the frames,
+  where three looks gave the same answer, the character is visible from the cut, and the maintainer confirmed it. A
+  by-ear verdict and a frame verdict can differ: check the frames before changing a cue.
+- **The built step on real footage** (a copy of two scenes as they were before any fix): scene 6, 6 cues in 2 min 37 s:
+  2 kept, 2 moved, 2 reworded. Scene 1, 28 cues: 7 kept, 11 moved, 7 reworded, 3 flagged `cue-early`. Of the 4 cues the
+  maintainer had heard as early in scene 1, it moved one, reworded one, flagged one, and kept the one the maintainer
+  later confirmed on the frames. A second run on scene 6 made no calls.
+- **Not done yet:** the second listen in the game. Until then the new times are only the model's reading of frames.
+- **What an independent review caught, with every test green:** a move also removed the notes about the cue's text; two
+  looks that saw the same moment could disagree only because one time was pushed past speech; long shots got frames
+  seconds apart under a 0.6 s limit; one timeout threw away a whole scene's calls; the pipeline could make a saved review
+  stale; and the docs said no game line is sent, although frames can show subtitles. Lesson: tests written by the author
+  of a step check what the author thought of; the review asked what a failure, a rerun and a long shot do.
+- **What the second review caught in those fixes:** widening the limit for long shots also widened it for the coarse
+  frames of the next shots, so looks 8 s apart counted as agreeing and could start a rewording. Now only the cue's own
+  shots widen it. Lesson: review the fix round too; a fix is new code.
+
+## 2026-12-22: a cue on a cut freezes the shot before (ADR 0145 margin, ADR 0146)
+
+- **Failure heard in the game:** cues placed exactly on a camera cut still sounded early. The game's movie cuts 1-2
+  frames (0.03 to 0.07 s) after our cut times and the mod stops 0.01 to 0.04 s after a cue's time, so the movie froze on
+  the last frame of the shot before. A time that is right on the file is not right in the player.
+- **Numbers:** 39 of 71 chapter 1 cues sat under 0.2 s after a cut.
+- **Failure: a rewording silently dropped a thing that mattered to the story.** Nothing compared the new words with the
+  old ones.
+- **Trial of a judge on the frames:** given only the current shot's frames, it called things missing that had shown in the
+  cue's earlier shots: 18 false or mixed failures of 71. Frames now come from all the cue's own shots. It also varied
+  between runs on 1-2 cues, so a judged failure needs two calls. Flash cuts make shots of 0.03 to 0.3 s.
+- **What was built:** the margin in `fleet-pass2 timing`, and `fleet-pass2 check`, which the export requires for a movie
+  card, plus a note of what a new wording dropped.
+- **What an independent review found in it** (11 points, each now with a test that failed first): an acceptance outlived
+  a re-cut of the footage; going past a line could cross a flash shot and leave the next cut unchecked, so a second run
+  moved the cue again; a jump out of a short shot moved a cue 8.2 s; a failed comparison call lost the texts it was to
+  compare with. Lesson: a rule applied once, then another, is not both rules holding. A seeded test over 4000 generated
+  cut and line layouts now asks for the same answer twice. A mutation that survived also showed a helper returning the
+  last shot for a time before the first cut.
+- **First real run of the check** (copies of the four chapter 1 movies, 72 cues with the margin and new wordings): 69
+  passed and 3 failed. All 3 were real: two pauses came as the action was only starting, and one landed on a blink.
+  Moves of 0.2 to 0.5 s fixed them, and then all 72 passed. An earlier trial judge had passed all three. A scene of 6
+  cues took 31 s, and 0.4 s when nothing had changed.
+- **First real run of the margin** (copies of two movies with their first wordings, 34 cues): 3 kept, 19 given a new
+  time only, 9 reworded, 3 left flagged for the maintainer. One cue is under 0.2 s after its cut (0.15 s). A second run
+  changed nothing.
+- **Two lock tests failed in two full runs and passed alone.** The local run splits the script tests into two parallel
+  lanes, and the installer tests in both lanes take the same lock for the whole Windows user. They now share one lane (in a local runner script that is not in the repo; `scripts/check.sh` has no lanes).
+  Lesson: the same failure twice is a cause, not bad luck.
+- **Failure: the check looked at the picture and not at the speech.** A cue added by hand stops the movie inside a spoken
+  line; it was put in a pause on purpose, but nothing said so to the maintainer before the save, and the session that
+  installs the cards found it. The check now warns about an essential cue inside a line: 1 of 72 in chapter 1's movies.
+- **What a second review found:** the seeded test's layouts are on whole hundredths of a second, so it could not see two
+  rounding faults (a time rounded back into the line before it, and one a float's hair from a cut that moved again on a
+  second run). Lesson: a generated test only covers the grid it is generated on.
+- **The timing step on the other two movies** (2026-12-23; `--report` on copies of ch1-s003 and s007 as they were before
+  the hand corrections, 35 cues): 32 got exactly the time the maintainer later saved, and one was 0.05 s off. The other
+  two were saved 0.75 s and 0.52 s later than the step put them: it asked to reword the first, and gave the second only
+  its margin. The four movies have now all been through it at least once.
+- **Failure: correcting a scene's file by hand left its old draft in the scene editor**, still called "in use". One edit,
+  Save and Use there would bring the old wording and times back. Found by reading the code for a design note
+  (`docs/superpowers/specs/2026-12-23-corrected-scenes-in-the-editor-design.md`), which proposes the guard. Lesson: a
+  script that writes a file a page also writes must leave the page's copy right too.
+- **What a third review found:** the second round guarded two of the four files the check reads back. In the other two, a
+  damaged kept answer (an empty list) counted as a pass without asking the judge, and a damaged result crashed
+  `--accept`. Two more rounding faults, each under a thousandth of a second or 2 in 55,216 generated cases, are fixed
+  too. Lesson: fix a kind of fault everywhere it can occur, not only where it was reported; and what is read back must
+  pass the same test as when it was first accepted.
+- **What a fourth review found:** the fix for one of those rounding faults restarted the calculation from the moved time,
+  so the 5 s limit counted from there: a cue could move 9.5 s. The limits now count from where the cue was. All five
+  saved files go through one loader, so a new kind of damage is handled in one place. Lesson: a fix needs a review as
+  much as the code it fixes.
+- **Heard in the game** (2026-12-23): the maintainer accepted chapter 1's cards to ship and reported no cue early or late.
+  In the scene measured, essential stops came 0.00 to 0.04 s after their times. Not answered: whether the one stop inside
+  a spoken line cuts a word.

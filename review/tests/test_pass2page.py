@@ -106,6 +106,15 @@ def test_a_cue_over_speech_flag_marks_the_cues_it_names_and_not_a_longer_id():
     assert list(got) == ["silent:1"] and "voice" in got["silent:1"][0]
 
 
+def test_a_cue_early_flag_marks_the_cues_it_names():  # ADR 0145
+    doc = {
+        "entries": [{"id": "silent:1", "type": "silent", "seq": 2}, {"id": "silent:10", "type": "silent", "seq": 3}],
+        "flags": [{"flag": "cue-early", "reasons": ["silent:1 at 12.00 s"]}],
+    }  # fmt: skip
+    got = pp.flag_notes(doc)
+    assert list(got) == ["silent:1"] and "on screen" in got["silent:1"][0]
+
+
 def test_progress_line_says_what_is_left():
     assert pp.progress_line(3, 1, 2, 1) == "1 is too long, 2 need an importance, 1 needs a verdict."
     assert pp.progress_line(3, 0, 0, 0) == "Nothing left to check."

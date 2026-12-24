@@ -646,6 +646,18 @@ def test_a_split_scenes_v2_machine_doc_with_windows_loads(make_client, room):
     assert listen.load_doc(path, machine=True)["windows"] == 8
 
 
+def test_a_timed_pass2_loads_and_a_draft_from_it_drops_the_record(make_client, room):
+    # ADR 0145: fleet-pass2 timing writes a `timing` record into a movie scene's pass2.json
+    c = make_client()
+    record = {"version": "timing-v1", "inputs": "x" * 64, "cues": []}
+    path = room / "ch1-s002" / "pass2.json"
+    path.write_text(json.dumps(machine_v2(room, c) | {"timing": record}), encoding="utf-8")
+    got, _sha = listen.load_machine(room / "ch1-s002")
+    assert got["timing"] == record
+    assert listen.load_doc(path, machine=True)["timing"] == record
+    assert "timing" not in listen.V2_DOC_KEYS  # a hand draft never carries it
+
+
 def test_save_pass2_on_a_v2_document_records_entries_against_the_files_hash(
     make_client, room, store
 ):

@@ -1636,6 +1636,27 @@ changed. A job already running keeps the version it started with.
    The mod's copies are in `<chapter>/scene-cards/` (ADR 0113): delete `data/scene-cards` in the mod's folder, then copy
    this one there. Copying over it would leave the cards of renamed scenes behind.
 
+7. **Movie scenes need a cue check** before their card goes to `<chapter>/scene-cards/` (ADR 0146). Export, then:
+   ```bash
+   fleet-pass2 check --data <data> --chapter ch1 --table <table> [--scene ch1-s001 ...]
+   fleet-review export --data <footage folder>                          # again
+   ```
+   It **sends frames (which can show burned-in subtitles), cue texts and the looks of the people they name to
+   Anthropic**, on the subscription, and, when a card's texts differ from the last exported one's, the scene's old and new
+   texts. It changes neither the card nor `pass2.json`.
+   - Verdict lines are `<scene> <cue> fail cut|judged` or `unchecked`; passed cues are only counted. `cut` means the frames around
+     the time are in two shots. Fix the cue on the pass 2 page (or in the scene editor), export and check again.
+   - `<scene> <cue> warning: stops the movie inside a spoken line`: an essential cue sits inside a line (by
+     `lines.json`). It never blocks. Listen to it: if it cuts a word, move the cue or make it a detail.
+   - The check is wrong about a cue: `fleet-pass2 check --data <data> --accept ch1-s001:silent:3`. It holds until that
+     cue's time, short text or shots change, or the scene's footage or start does (check again after that).
+   - `borders not settled`: confirm the scene's borders on the chapter page first; no check can run on it until then.
+   - `<scene>/cue-check-answers.json` says what the judge saw for each thing; delete it to ask afresh.
+   - `<scene> dropped: N (M important) <cue ids>`: read `<scene>/cue-dropped.json`. It never blocks.
+   - `dropped: not checked` (or an export line `what its card dropped is not compared yet`): run `check` again. The old
+     texts are kept until it has compared them.
+   - Exit 3 is the usage limit: run it again later. Exit 1: a scene or a cue could not be checked.
+
 ## Pass 2 v2: the runner (`fleet-pass2 run`, ADR 0067, 0068, 0106)
 **The default writer is Sonnet** through Claude Code, on the subscription (ADR 0106). It runs on the PC with no GPU load,
 and **sends each scene's derived text to Anthropic** (shot descriptions, notes, bible), with the game's lines filtered out.
@@ -1647,6 +1668,27 @@ fleet-pass2 run --data <data> --chapter ch1 --table <table> --out <folder to try
   A run without `--scene` is refused until the reference gate passes, `--out` or not (see "Reference set").
 - Exit 3 means the usage limit was reached: run the same command later, and finished scenes are skipped.
 - The run log also holds `tokens` and `resolved_model` (what `sonnet` meant that day).
+
+### Cue timing (`fleet-pass2 timing`, ADR 0145)
+Movies only. Run it after `run` and **before reviewing**: it changes `pass2.json`, so a review saved on the old file goes
+stale. The Pipeline page's Pass 2 step runs it by itself after writing, only for scenes that need it and have no saved
+review. A run by hand checks no review: it can make one stale. It **sends frames (which can show burned-in subtitles),
+cue texts, the looks of the people they name and, for a rewording, shot descriptions to Anthropic**, on the
+subscription.
+```bash
+fleet-pass2 timing --data <data> --chapter ch1 --table <table> --report        # writes nothing, prints ids and times
+fleet-pass2 timing --data <data> --chapter ch1 --table <table> [--scene ch1-s001 ...]
+```
+- Every cue it handles ends at least 0.2 s after the cut before it (`margin` on its line), or is flagged. A cue in a
+  very short shot, or on a line that ends just before a cut, is flagged too: its frames are in two shots.
+- A scene made by hand is skipped; `--report` shows what it would get. `--report` makes the frame calls but asks for no
+  rewording, and it skips a scene whose record still matches.
+- Finished looks are kept in `<scene>/timing-looks.json` (derived text) and reused. Delete it to look afresh.
+- Each line is `<scene> <cue> moved|margin|reworded|unresolved|reword <old> -> <new>`, in seconds from the scene's start. Kept
+  cues are only counted. An `unresolved` cue is unchanged and the pass 2 page shows the `cue-early` note on it.
+- Exit 3 is the usage limit: run it again later, finished scenes and looks are not asked again. Exit 1 means a scene
+  failed (its file is unchanged) or a `--scene` id is not in the chapter.
+- `(a call failed)` on a line: a look or rewording timed out or was refused. Run the command again for that cue.
 
 ### Reference set (ADR 0134)
 Every `fleet-pass2 run` without `--scene` (with or without `--out`) is refused until the reference gate passes. The

@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import bible, leftovers, listen, pass2review, pass2rules
-from .export import _scene_card_for, mod_cards, outdated, seen_blocks
+from .export import NOT_CHECKED, _scene_card_for, mod_cards, outdated, seen_blocks
 from .runner import PASS1, SCENE, Runner, _rows, check_chapter
 from .security import inside
 from .sources import SourceError, load_scenes
@@ -23,6 +23,7 @@ VIDEOS = (".mp4", ".mkv")
 CLAUDE_MODEL = "sonnet"  # fleet_worker.pass2.claude_writer.MODEL: the model column of a Claude-written pass 2 row
 ROUNDING = 0.001  # fleet_segment.shots.ROUNDING
 DESCRIBE_VERSION = "describe-v1"  # fleet_worker.describe.VERSION; this package cannot import it
+TIMING_VERSION = "timing-v2"  # fleet_worker.pass2.timing.VERSION; a worker test pins them together
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,7 @@ class Fact:
     items: list[dict] = field(default_factory=list)  # [{"scene", "done", "total"}]
     url: str | None = None
     note: str | None = None
+    to_time: tuple[str, ...] = ()  # pass 2: the movie scenes the pipeline may time (ADR 0145)
 
     @property
     def complete(self) -> bool:
@@ -347,7 +349,33 @@ def facts(
             return True
         return read_by[s] == pass2_inputs(data, chapter, s)
 
+    def untimed(s: str) -> bool:
+        """A movie scene pass 2 wrote with a cue time still to check (ADR 0145). A hand-made one never is."""
+        doc = _doc(data / s / "pass2.json")
+        record = doc.get("timing")
+        return (doc.get("kind") == "movie" and not pass2rules.is_hand(doc)
+                and (not isinstance(record, dict) or record.get("version") != TIMING_VERSION
+                     or record.get("complete") is False))  # fmt: skip
+
+    def reviewed_as_is(s: str) -> bool:
+        """Work saved on this very pass2.json, an undone one too: timing changes the file and would make it stale."""
+        try:
+            sha = hashlib.sha256((data / s / "pass2.json").read_bytes()).hexdigest()
+        except OSError:
+            return False
+        return any(c.based_on == sha and c.target.startswith("pass2") for c in store.history(s))
+
     out["pass2"] = _sum(flags({s: written(s) for s in told}))
+    if late := [s for s in told if untimed(s)]:
+        held = [s for s in late if reviewed_as_is(s)]
+        to_time = tuple(s for s in late if s not in held)
+        note = f"Cue times not checked: {', '.join(late)}."
+        if held:  # before the command, so that the note ends where the command does
+            note += f" {', '.join(held)} has a saved review, which timing would make stale."
+        if to_time:
+            only = "".join(f" --scene {s}" for s in to_time)
+            note += f" To check, run: fleet-pass2 timing --data <data> --chapter {chapter} --table <table>{only}"
+        out["pass2"] = replace(out["pass2"], note=note, to_time=to_time)
     blocked = seen_blocks(data, store, [s for s in scenes if s.chapter == chapter])  # ADR 0116
     cards = {s: _scene_card_for(data, s, store, blocked) for s in told}
     reviewed = _sum(flags({s: isinstance(c, dict) for s, c in cards.items()}))
@@ -356,7 +384,8 @@ def facts(
     held = [s for s in told if s in blocked]
     out["review"] = Fact(reviewed.done, reviewed.total, reviewed.items, url=url,
                          note=f"On-screen answers still open in {', '.join(held)}." if held else None)  # fmt: skip
-    good, bad = mod_cards(data, cards, {s: (v.borders.chapter, v.borders.event, v.borders.kind) for s, v in views.items()})  # fmt: skip
+    unsettled = frozenset(s for s, v in views.items() if not confirmed(v))
+    good, bad = mod_cards(data, cards, {s: (v.borders.chapter, v.borders.event, v.borders.kind) for s, v in views.items()}, unsettled)  # fmt: skip
     same = {
         s: s in good and _doc(data / s / "scene-card.json") == c and _doc(good[s][0]) == good[s][1]
         for s, c in cards.items()
@@ -366,6 +395,12 @@ def facts(
     old = [p.parent.name for p in outdated(data, good, chapter)]
     if old:
         notes.append(f"Export removes outdated cards from the mod's folder: {', '.join(old)}.")
+    if unseen := [s for s, reason in bad.items() if reason.startswith(NOT_CHECKED)]:
+        only = "".join(
+            f" --scene {s}" for s in unseen
+        )  # last, so that the note ends where the command does
+        notes.append("Export, check, then export again. To check, run: "
+                     f"fleet-pass2 check --data <data> --chapter {chapter} --table <table>{only}")  # fmt: skip
     fact = _sum(flags(same))
     out["export"] = replace(fact, total=fact.total + len(old), note=" ".join(notes) or None)
     return out
