@@ -1,6 +1,6 @@
 # 0147. The scene editor asks before Use when the scene changed since the draft
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-25)
 **Date:** 2026-12-24
 **Amends:** [0100](0100-scene-editor-and-hand-made-pass2.md) (Use may ask first, a draft can start from a hand-made file,
 kept files are numbered), [0102](0102-flag-a-stale-hand-made-pass2.md) (the queue's sentence for a changed scene)

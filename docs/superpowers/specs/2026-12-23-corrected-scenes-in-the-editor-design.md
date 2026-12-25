@@ -1,6 +1,6 @@
 # Corrected scenes in the review app: old drafts, the Save step, and splitting a cue
 
-**Date:** 2026-12-23 · **Status:** parts 1 and 2 built ([ADR 0147](../../adr/0147-use-asks-when-the-scene-changed.md), Proposed); part 3 waits for chapter 2
+**Date:** 2026-12-23 · **Status:** parts 1 and 2 built ([ADR 0147](../../adr/0147-use-asks-when-the-scene-changed.md), Accepted); part 3 waits for chapter 2
 **Touches:** [0100](../../adr/0100-scene-editor-and-hand-made-pass2.md),
 [0102](../../adr/0102-flag-a-stale-hand-made-pass2.md),
 [0145](../../adr/0145-a-movie-cue-is-timed-by-what-is-on-screen.md)
