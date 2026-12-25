@@ -9,6 +9,13 @@
   const IMPORTANCE = ["essential", "detail"];
   const SOFT = new Set(["cap"]);
   const USE = "Use as the scene's pass 2";
+  const AGAIN = "Start again from the scene's pass 2", ANYWAY = "Use this draft anyway";
+  const CHANGED_FACT = "This scene changed since this draft";
+  const MISSING_FACT = "This draft may be missing changes made to this scene";
+  const SAME_FACT = "This draft has the same texts as the scene's pass 2";
+  // only a record for this very draft can say the scene changed since it (payload.seen_draft, ADR 0147); a file in
+  // place with nothing to start again from (payload.again null) holds what the draft holds
+  const changedFact = data => (data.file && data.again === null ? SAME_FACT : data.seen_draft ? CHANGED_FACT : MISSING_FACT);
   const chars = s => [...String(s)].length; // code points, as Python's len
   const esc = s => String(s).replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"); // never "-": an invalid escape under u
 
@@ -180,11 +187,24 @@
     if (c) parts.push(`${c} clean`);
     return `${states.length} ${states.length === 1 ? "entry" : "entries"}: ${parts.join(", ")}`;
   }
-  function primaryState({ dirty, hard, inUse, blocked = 0, noScript = false }) {
+  // why Use is off, "" when the draft may be used
+  function useWhy(hard, noScript) {
+    if (hard) return hard === 1 ? "1 entry still has problems." : `${hard} entries still have problems.`;
+    return noScript ? NO_SCRIPT : "";
+  }
+  // changed: the scene is not as this draft saw it (ADR 0147), so Start again comes first and Use is a second, plain
+  // button. file: there is something to start again from (a pass 2 in place that would not make this same draft);
+  // without it Use is the one button. second: that button, when there is one
+  function primaryState({ dirty, hard, inUse, blocked = 0, noScript = false, changed = false, file = false,
+    againWhy = "" }) {
     if (dirty) return { act: "save", label: "Save", disabled: !!blocked, why: blocked ? SAVE_BLOCKED : "" };
-    if (hard) return { act: "use", label: USE, disabled: true,
-      why: hard === 1 ? "1 entry still has problems." : `${hard} entries still have problems.` };
-    if (noScript && !inUse) return { act: "use", label: USE, disabled: true, why: NO_SCRIPT };
+    const why = useWhy(hard, noScript && !inUse);
+    if (changed) {
+      const anyway = { label: ANYWAY, disabled: !!why, why };
+      return file ? { act: "again", label: AGAIN, disabled: !!againWhy, why: againWhy, second: anyway }
+        : { act: "anyway", ...anyway };
+    }
+    if (why) return { act: "use", label: USE, disabled: true, why };
     if (inUse) return { act: "use", label: USE, disabled: true, why: "This draft is the scene's pass 2." };
     return { act: "use", label: USE, disabled: false, why: "" };
   }
@@ -252,13 +272,14 @@
     if (p.code === "importance") return "needs an importance: essential or detail.";
     return null; // cap: the counter says it
   }
-  const ORIGIN = { model: "Started from the model's answer", failed: "Started from the failed answer", blank: "Started blank" };
+  const ORIGIN = { model: "Started from the model's answer", failed: "Started from the failed answer", blank: "Started blank",
+    pass2: "Started from the scene's pass 2" };
   const originText = s => ORIGIN[s] || ORIGIN.blank;
 
   root.EditorPlan = {
     PROPOSES, USE, SAVE_BLOCKED, NO_SCRIPT, words, sentenceCount, sentencesOf, runsOf, runIn, namesIn, scaffoldHits, validateAnswer, skeletonOf,
     answersOf, check, saveBlocks, rebase, byEntry,
     stateOf, capsOf, counter, factCounts, primaryState, nextProblem, labelOf, spanOf, mss, contextOf, shotNote, shotNotes, noteOf,
-    originText,
+    originText, CHANGED_FACT, changedFact,
   };
 })(globalThis);

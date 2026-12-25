@@ -24,7 +24,11 @@ DB = Path("review") / "corrections.db"
 # <data>/<folder>/<file>: a chapter folder (ch1) or a scene folder (ch1-s002)
 FOLDER_FILES = re.compile(
     r"borders\.confirmed\.json|manifest\.tsv|pass1-jobs\.json|card-draft\.json|card\.json"
-    r"|pass2-draft\.json|pass2\.hand\.json"  # hand work (ADR 0100): the editor's draft, a set-aside hand file
+    # hand work (ADR 0100): the editor's draft and the set-aside hand files (ADR 0147 numbers them)
+    r"|pass2-draft\.json|pass2\.hand(-[0-9]+)?\.json"
+    # ADR 0147: what the draft has seen, the drafts Start again kept, and the model's files a Use replaced. One of
+    # those can be the only copy of a file approved on its Pass 2 page
+    r"|pass2-draft\.seen\.json|pass2-draft\.old(-[0-9]+)?\.json|pass2\.before-hand(-[0-9]+)?\.json"
 )
 HAND_MADE = "pass2.json"  # picked only when it says producer "hand"; a model-made one is made again by a re-run
 PASS1_RESULT = re.compile(

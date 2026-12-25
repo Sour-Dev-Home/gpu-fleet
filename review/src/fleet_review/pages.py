@@ -1322,12 +1322,16 @@ def editor_page(view: SceneView) -> str:
         "<div class=tail><section><h2>This scene</h2>"
         f"<p class=dim>{'Movie scene' if s.kind == 'movie' else 'In-engine scene'}, {_mss(hi - start)} · <span id=fact-counts></span></p>"
         "<div class=btns><button type=button id=stop-using hidden>Stop using</button></div>"
+        "<details id=versions class=how hidden><summary>Earlier versions</summary>"
+        "<ul id=version-list class=rail-links></ul></details>"
         f"<ul class=rail-links><li><a href='/scene/{scene}/listen'>Listen to the scene</a></li>"
         f"<li><a href='/chapter/{ch}/bible'>Character bible, {ch}</a></li></ul></section></div></section>"
     )  # fmt: skip
     primary = (
         "<button type=button id=primary class='btn p' aria-describedby=primary-why hidden>Save</button>"
         "<span id=primary-why class=why hidden></span>"
+        "<button type=button id=anyway class=btn hidden>Use this draft anyway</button>"
+        "<span id=anyway-why class=why hidden></span>"
     )
     body = frame(
         kicker=f"Scene {s.scene} · {_mss(hi - start)}",

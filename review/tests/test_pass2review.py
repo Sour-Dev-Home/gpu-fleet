@@ -147,6 +147,33 @@ def test_importance_must_cover_every_box_and_silent_entry_and_nothing_else(scene
     assert r.status_code == 400
 
 
+CHANGED = "This scene changed after your review. Save it again to keep its card."
+
+
+@pytest.mark.parametrize("name", ["ch1-s001", "ch1-s002"])  # a movie scene and an in-engine one
+@pytest.mark.parametrize("hand", [False, True])
+def test_the_queue_tells_a_changed_scene_from_one_never_reviewed(data, store, name, hand):
+    from fleet_review.sources import load_scenes
+
+    (data / name).mkdir(exist_ok=True)
+    doc = {**DOC, "producer": "hand"} if hand else DOC
+    (data / name / "pass2.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    def cards(stale=None):
+        items = pr.queue_items(data, load_scenes(data), store, stale)
+        return {i.scene: i for i in pr.scene_cards(items)}
+
+    never = cards()[name]
+    assert CHANGED not in never.reason and TEXTS_WAIT in never.reason
+    store.add(name, pr.TEXTS, "confirm", {"entries": []}, based_on="0" * 64)
+    changed = cards()[name]
+    assert CHANGED in changed.reason and TEXTS_WAIT not in changed.reason
+    assert "Pass 2 ran again" not in changed.reason
+    assert changed.url == f"/scene/{name}/pass2"
+    if hand:  # ADR 0102: the inputs changed too, so the card opens the editor
+        assert cards(lambda s, d: True)[name].url == f"/scene/{name}/edit"
+
+
 def test_a_confirmation_on_an_old_pass2_is_not_shown(scene, data, store, client):
     client.post(
         "/api/scene/ch1-s002/pass2v2",
@@ -158,7 +185,7 @@ def test_a_confirmation_on_an_old_pass2_is_not_shown(scene, data, store, client)
     from fleet_review.sources import load_scenes
 
     reasons = {i.reason for i in pr.queue_items(data, load_scenes(data), store)}
-    assert IMPORTANCE in reasons and "Pass 2 ran again after your review." in reasons
+    assert IMPORTANCE in reasons and CHANGED in reasons
 
 
 def test_edited_texts_are_checked_with_pass2s_own_checks(scene, client):

@@ -1908,6 +1908,43 @@ test("editor: the primary follows the state", () => {
   assert.equal(EP.USE, "Use as the scene's pass 2");
 });
 
+const AGAIN = "Start again from the scene's pass 2", ANYWAY = "Use this draft anyway";
+const changed = over => plain(EP.primaryState({ dirty: false, hard: 0, inUse: false, changed: true, file: true,
+  againWhy: "", ...over }));
+
+test("editor: a changed scene offers Start again, with Use anyway beside it (ADR 0147)", () => {
+  assert.deepStrictEqual(changed(), { act: "again", label: AGAIN, disabled: false, why: "",
+    second: { label: ANYWAY, disabled: false, why: "" } });
+  assert.equal(EP.CHANGED_FACT, "This scene changed since this draft");
+  assert.equal(EP.originText("pass2"), "Started from the scene's pass 2");
+});
+
+test("editor: Use anyway obeys the problem checks, Start again its own reason (ADR 0147)", () => {
+  assert.deepStrictEqual(changed({ hard: 2 }).second,
+    { label: ANYWAY, disabled: true, why: "2 entries still have problems." });
+  assert.equal(changed({ noScript: true }).second.why, EP.NO_SCRIPT);
+  const split = "This scene's entries are not today's: change its texts on its Pass 2 page.";
+  assert.deepStrictEqual(changed({ againWhy: split }), { act: "again", label: AGAIN, disabled: true, why: split,
+    second: { label: ANYWAY, disabled: false, why: "" } });
+});
+
+test("editor: with no file in place, Use anyway is the only and primary button (ADR 0147)", () => {
+  assert.deepStrictEqual(changed({ file: false }), { act: "anyway", label: ANYWAY, disabled: false, why: "" });
+  assert.deepStrictEqual(changed({ file: false, hard: 1 }),
+    { act: "anyway", label: ANYWAY, disabled: true, why: "1 entry still has problems." });
+});
+
+test("editor: with no record for this draft the fact only says it may lack changes (ADR 0147)", () => {
+  assert.equal(EP.changedFact({ seen_draft: true }), "This scene changed since this draft");
+  assert.equal(EP.changedFact({ seen_draft: false }), "This draft may be missing changes made to this scene");
+  assert.equal(EP.changedFact({ seen_draft: false, file: true, again: { why: null } }), "This draft may be missing changes made to this scene");
+  assert.equal(EP.changedFact({ seen_draft: false, file: true, again: null }), "This draft has the same texts as the scene's pass 2");
+});
+
+test("editor: unsaved texts keep Save the one button on a changed scene (ADR 0147)", () => {
+  assert.deepStrictEqual(changed({ dirty: true }), { act: "save", label: "Save", disabled: false, why: "" });
+});
+
 test("editor: a draft (draft=true) may hold empty texts and no importance; only shape and a bad importance block Save", () => {
   const sk = [{ id: "card", seq: 1, type: "card", shots: [] }, { id: "silent:1", seq: 2, type: "silent", shots: [1] }];
   const checks = { guarded: ["Tam"], shown: {}, script: [], literals: [], marks: [], exact: [] };

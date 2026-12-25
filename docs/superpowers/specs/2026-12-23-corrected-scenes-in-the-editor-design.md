@@ -1,6 +1,6 @@
 # Corrected scenes in the review app: old drafts, the Save step, and splitting a cue
 
-**Date:** 2026-12-23 · **Status:** parts 1 and 2 approved for building (maintainer, 2026-12-23), not built yet; part 3 waits for chapter 2
+**Date:** 2026-12-23 · **Status:** parts 1 and 2 built ([ADR 0147](../../adr/0147-use-asks-when-the-scene-changed.md), Accepted); part 3 waits for chapter 2
 **Touches:** [0100](../../adr/0100-scene-editor-and-hand-made-pass2.md),
 [0102](../../adr/0102-flag-a-stale-hand-made-pass2.md),
 [0145](../../adr/0145-a-movie-cue-is-timed-by-what-is-on-screen.md)
@@ -21,36 +21,33 @@ code and, where noted, measured on the real files (ids and counts only); none wa
 
 | Fact | Where |
 |---|---|
-| "In use" compares only the draft's hash with the file's `based_on` | function `payload`, `review/src/fleet_review/editor.py:268` |
-| Use checks the draft the page loaded, not the file it replaces | function `use`, `review/src/fleet_review/editor.py:370-396` |
-| Use refuses entry ids that are not the scene's skeleton | function `hand_doc`, `review/src/fleet_review/editor.py:305-306` |
-| A new draft cannot start from a hand-made file | function `draft_from_model`, `review/src/fleet_review/editor.py:139-142` |
-| A saved edit turns the Use button on | function `primaryState`, `review/src/fleet_review/static/editor-plan.js:183-190` |
-| A changed scene is queued as "Pass 2 ran again after your review." | function `queue_items`, `review/src/fleet_review/pass2review.py:441-444` |
-| The export gives a changed scene the same reason as one never reviewed | function `scene_card`, `review/src/fleet_review/export.py:57-58` |
+| "In use" needs the draft's hash in the file's `based_on` and the scene as the draft saw it | function `payload`, `review/src/fleet_review/editor.py:509-511` |
+| Use asks when the scene is not as the draft saw it | function `use`, `review/src/fleet_review/editor.py:626-655` |
+| Use refuses entry ids that are not the scene's skeleton | function `hand_doc`, `review/src/fleet_review/editor.py:558-590` |
+| A draft can start again from the file in place, hand-made too | function `_from_file`, `review/src/fleet_review/editor.py:727-742` |
+| A changed scene's first button is Start again, with Use as a second one | function `primaryState`, `review/src/fleet_review/static/editor-plan.js:198-210` |
+| A changed scene is queued as "This scene changed after your review." | function `queue_items`, `review/src/fleet_review/pass2review.py:443-447` |
+| The export names a changed scene apart from one never reviewed | function `_scene_card_for`, `review/src/fleet_review/export.py:131-132` |
 | The check keeps its answers by text, looks and frames, not by cue id | function `judge`, `worker/src/fleet_worker/pass2/cuecheck.py:203-204` |
 | An acceptance holds the cue's id | function `cue_hash`, `worker/src/fleet_worker/pass2/cuecheck.py:61-64` |
 
 ## Proposal
 
-### 1. Use refuses an old draft
+### 1. Use asks when the scene changed since the draft
 
-A hand-made `pass2.json` records the draft it came from (`based_on`). When the file in place is hand-made and its bytes
-are not the ones the last Use wrote, someone changed it since, so Use would lose that change.
+The app does not try to say which version is newer. It keeps what the draft saw and compares (ADR 0147 has the rules).
 
-- Use records the SHA-256 of the file it writes, in a small file beside the draft. Use compares it with the file in
-  place and answers 409 when they differ. Undo puts the earlier record back with the earlier file. The page stops saying
-  "in use" for a changed scene.
-- Scenes made before this have no record. A one-time command writes them: for each hand-made scene whose `based_on` still
-  names its draft, the file counts as changed when its texts, times or ids differ from the draft's. It must run before
-  anyone edits those drafts, because a saved edit makes the two cases look the same. For a changed scene it writes
-  `changed`, which no hash matches, so Use refuses. A scene with no record after that is allowed through, as today.
-- The editor then offers one action: **Start again from the scene's pass 2**, which makes a new draft from the file in
-  place and keeps the old one as `pass2-draft.old.json`. Today `draft_from_model` refuses a hand-made file; this lifts
-  that for this action only. It also records the hash of the file it started from, so the next Use is allowed. The draft
-  takes the texts and importance saved on the Pass 2 page where there are any, else those edits would be lost at Use.
-- This does not help ch1-s001 until part 3 exists: its added cue is not in the skeleton, so Use refuses any draft that
-  has it. Until then its texts are changed on its Pass 2 page.
+- `pass2-draft.seen.json` holds the scene's state when the draft was made or last used: the file's hash, what its Pass 2
+  page shows where that differs, whether a model's file is reviewed, and the hand-made files set aside, with the draft's
+  own hash. Use asks when it is missing, about another draft or differs, and the page offers **Start again from the
+  scene's pass 2** (unless that would only make the same draft) or **Use this draft anyway**.
+- Drafts made before this have none, so each asks once. No command has to run first.
+- **Start again** makes a new draft from the file in place with its page corrections and keeps the old one as
+  `pass2-draft.old.json`.
+- Every change of `pass2.json` the editor makes sets aside what was there; only a model's file with nothing saved on it
+  may be replaced by a later one. **Earlier versions** puts a kept one back.
+- This does not help ch1-s001 until part 3 exists: its added cue is not in the skeleton, so it cannot start again, and
+  Use refuses any draft that has other entries. Its texts are changed on its Pass 2 page.
 
 ### 2. Say that the scene changed since the review
 
@@ -81,7 +78,8 @@ are not the ones the last Use wrote, someone changed it since, so Use would lose
 
 | Chosen | Rejected | What we give up | Revisit when |
 |---|---|---|---|
-| Use refuses when the file changed since | Delete the drafts whenever a script writes `pass2.json` | One more file beside the draft | Pages can make every change scripts make now |
+| Use asks when the scene's state differs from the draft's | Work out which version is newer | Questions after changes that would have been harmless | The answer is "anyway" nearly every time |
+| Ask once for every existing draft | A one-time command that records what each draft has seen | One question per existing scene | More scenes than one can answer by hand |
 | One sentence for every change since a review | A sentence per cause | The card does not say what changed | Reviewers ask what changed |
 | Split in the scene editor, by hand | Let `fleet-pass2 timing` split a cue | The model never proposes a split | Many cues in a chapter need one |
 | The maintainer sets the new cue's time | Work it out from the frames | A click per split, and the usual checks after | `timing` may touch hand-made scenes |
