@@ -45,6 +45,8 @@ The submitter says up front that a job delivers a report and no PR. The agent ca
   has no PR. A 40-hex `--base` only waits for it to be done (ADR 0130).
 - "Push nothing" is an instruction to the agent. The worker does not check the remote, so a push without a PR, or a PR
   from a branch outside the job's own names, is not seen.
+- Asking by name happens only when `gh`'s search finds nothing. When it finds one PR of the job but lags on another, the
+  other is not seen: the job still fails as `unexpected_pr`, but after a seed `pr_stopped` could wrongly stay true.
 - A job with a closed or merged PR on any of its branches cannot become `done` by a follow-up: submit a new job.
 - Uncommitted files in the worktree are lost when the worktree is removed. Anything to keep goes in the report.
 - **An un-updated worker ignores the field.** It gives the normal preamble, so the agent is told to open a PR, the
