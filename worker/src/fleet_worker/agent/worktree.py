@@ -292,11 +292,15 @@ def _removable(
 ) -> bool:
     """A worktree goes when its PR is merged or closed (spec decision 11). Without a PR, it goes 7 days after its
     newest attempt when no attempt in it is done: a failed attempt, or one that never handed back (a crash, the usage
-    limit). A done attempt without a PR, or one migrated from the old registry, keeps it for a human."""
+    limit). A done report-only attempt goes the same way (ADR 0148): it never gets a PR. Any other done attempt
+    without a PR, or one migrated from the old registry, keeps it for a human."""
     prs = [a["pr"] for a in group if isinstance(a.get("pr"), int)]
     if prs:
         return pr_state(Path(path), prs[-1]) in ("MERGED", "CLOSED")
-    if any(a.get("outcome") == "done" or a.get("migrated") for a in group):
+    if any(
+        (a.get("outcome") == "done" and a.get("report_only") is not True) or a.get("migrated")
+        for a in group
+    ):
         return False
     created = [a.get("created") for a in group]
     if not all(isinstance(c, (int, float)) for c in created):

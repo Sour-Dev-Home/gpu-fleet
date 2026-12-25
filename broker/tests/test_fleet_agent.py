@@ -75,6 +75,21 @@ def test_submit_writes_the_brief_by_its_hash_and_queues_a_tailnet_job(
     assert capsys.readouterr().out.strip() == job["job_id"]
 
 
+def test_submit_report_only_marks_the_brief_and_nothing_else(tmp_path, env, posted):
+    argv = ["submit", brief_file(tmp_path), "--profile", "metaphor", "--base", BASE]
+    assert agent.main(argv, env) == 0
+    assert agent.main([*argv, "--report-only"], env) == 0  # ADR 0148
+    normal, report = (
+        json.loads((tmp_path / "out" / f"{job['input_sha256']}.json").read_bytes())
+        for job in posted
+    )
+    assert report["report_only"] is True and "report_only" not in normal
+    assert set(report) - set(normal) == {
+        "report_only"
+    }  # a normal brief has the same keys as before
+    assert set(posted[0]) == set(posted[1])  # the job at the broker says nothing new
+
+
 def test_two_submits_of_one_brief_are_two_jobs(tmp_path, env, posted):
     for _ in range(2):
         assert (

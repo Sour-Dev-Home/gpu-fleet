@@ -7,7 +7,8 @@ their output, at most MAX_RESUMES times), and return the hand-back JSON. Once cl
 (the checks, the time limit, a claude error) is a hand-back too, with outcome "failed" and a reason code; /fail is
 for what comes before (a bad brief, a build, claude that never started) and for the usage limit past its wait. A
 follow-up brief resumes the first job's session in its kept worktree (the broker pins it to this worker). A denied
-call returns to the agent as an error; it lists it, and claude's own permission_denials are listed too. The brief,
+call returns to the agent as an error; it lists it, and claude's own permission_denials are listed too. A report-only
+job (ADR 0148) delivers a report and no PR, and the worker pushes nothing for it. The brief,
 claude's output and the hand-back are `derived`: never logged; /fail gets codes and counts only."""
 
 import json
@@ -69,7 +70,8 @@ ANSWER_SCHEMA = {
         },
         "denied_calls": {"type": "array", "items": {"type": "string"}},
         "report": {"type": "string"},
-        # ADR 0129: set only to stop and ask; the worker then pushes the work so far and opens no PR
+        # ADR 0129: set only to stop and ask; the worker then pushes the work so far (not for a report-only job,
+        # ADR 0148) and opens no PR
         "decision": {
             "type": "object",
             "properties": {
@@ -96,11 +98,14 @@ PREAMBLE_V1 = (  # what an agent-v1 job still gets: no decision policy
     "fills the JSON schema you were given: whether the check passed and a one-line summary, the denied calls, and "
     "your report.\n\n"
 )
-_DECISION_POLICY = (
+_WHEN_TO_ASK = (
     "Decide within the brief's stated bounds. For anything outside them, or when the options differ "
     "in cost, data class, scope or a hard-to-undo step, do not guess: stop and fill the optional `decision` "
-    "field (question, options, your recommendation, context). Your work so far is pushed without a PR and "
-    "the maintainer's answer resumes this session.\n\n"
+    "field (question, options, your recommendation, context). "
+)
+_DECISION_POLICY = (
+    _WHEN_TO_ASK
+    + "Your work so far is pushed without a PR and the maintainer's answer resumes this session.\n\n"
 )
 REFUSAL_RULE = (  # ADR 0141: a refusal means "not by any route"; the preamble and an agent-v3 follow-up both carry it
     "A denied tool call comes back to you as an error. It means the result it would have produced is not "
@@ -123,6 +128,20 @@ PREAMBLE_V2 = (  # what a queued agent-v2 job still gets (ADR 0129's text)
     "in cost, data class, scope or a hard-to-undo step, do not guess: stop and fill the optional `decision` "
     "field (question, options, your recommendation, context). Your work so far is pushed without a PR and "
     "the maintainer's answer resumes this session.\n\n"
+)
+REPORT_ONLY_RULE = (  # ADR 0148: the preamble and a report-only job's follow-up both carry it
+    "This job is report-only: deliver a report, push nothing and open no PR, whatever the project's usual way is. "
+    "`check.passed` means that everything the brief asked for was done."
+)
+PREAMBLE_REPORT_ONLY = (  # ADR 0148: what a report-only job gets, whatever its prompt version
+    "You are running headless as a fleet agent job, in a git worktree on branch {branch}. "
+    + REPORT_ONLY_RULE
+    + " "
+    + REFUSAL_RULE
+    + " Your final answer fills the JSON schema you were given: check.passed and a one-line summary, the denied "
+    "calls, and your report. "
+    + _WHEN_TO_ASK
+    + "Your work so far stays in this worktree and the maintainer's answer resumes this session.\n\n"
 )
 DECISION_FIELDS = {"question": 1000, "recommendation": 1000, "context": 4000}
 MAX_OPTIONS, MAX_OPTION_CHARS = 6, 500
@@ -411,6 +430,7 @@ FOLLOW_UP_NOTE = "A follow-up from the project's main session about your PR:\n\n
 DECISION_ANSWER_NOTE = (
     "The maintainer's answer to the decision you stopped for. Continue from where you stopped:\n\n"
 )
+REPORT_FOLLOW_UP_NOTE = "A follow-up from the project's main session about your report:\n\n"
 
 
 def _settle_checks(
@@ -466,7 +486,8 @@ def _handback(job: Job, brief: Brief, profile: Profile, doc: dict, path: Path, s
               stop_tried: bool = False, pr_stopped: bool | None = None) -> bytes:  # fmt: skip
     """The job's result. outcome "done", "needs_decision" (ADR 0129: the `decision` and whether the work was pushed
     are added, the reason is null), or "failed" with a reason code, a `[a-z_]` code and never text: a
-    FAIL_REASONS name, or setup / not_delivered / check_failed (ADR 0119). A failure
+    FAIL_REASONS name, or setup / not_delivered / check_failed (ADR 0119), or no_report / unexpected_pr /
+    pr_unknown for a report-only job (ADR 0148). A failure
     after the worktree exists completes the job with this instead of a /fail, so it is not rerun on a new branch and
     a follow-up can resume its session. stamp is None when the hand-back checks never ran."""
     answer = doc.get("structured_output") if isinstance(doc.get("structured_output"), dict) else {}
@@ -673,8 +694,11 @@ def make_agent(
                 )
             path, session, branch = Path(entry["path"]), entry["session_id"], entry.get("branch")
             base = entry.get("base")  # a follow-up brief names none: the first attempt recorded it
+            # ADR 0148: from the record, never the submitter; an entry without it is a normal job
+            report_only = entry.get("report_only") is True
             fresh = False
         else:
+            report_only = brief.report_only
             base = brief.base_commit
             if base == AFTER_BASE:
                 # ADR 0130: the predecessors' PRs must be merged: origin/main then, else the lease goes back
@@ -696,7 +720,8 @@ def make_agent(
         ctx.update(profile=profile, path=path)
         # an attempt of its own: a rerun or a follow-up never merges into an older record (its PR, its outcome)
         attempt = registry.add(job.job_id, path=str(path), branch=branch, session_id=session, profile=profile.name,
-                               model=job.model, repo=str(profile.repo), follow_up_of=brief.follow_up_of, base=base)  # fmt: skip
+                               model=job.model, repo=str(profile.repo), follow_up_of=brief.follow_up_of, base=base,
+                               **({"report_only": True} if report_only else {}))  # fmt: skip
 
         def abandon() -> None:
             """claude never ran in this attempt: forget it and, for a fresh worktree, remove it and its branch."""
@@ -714,8 +739,14 @@ def make_agent(
         if brief.follow_up_of is not None:
             log.info("agent session resumed for a follow-up", extra={"job_id": job.job_id})
             note = (
-                DECISION_ANSWER_NOTE if entry.get("outcome") == "needs_decision" else FOLLOW_UP_NOTE
+                DECISION_ANSWER_NOTE
+                if entry.get("outcome") == "needs_decision"
+                else REPORT_FOLLOW_UP_NOTE
+                if report_only
+                else FOLLOW_UP_NOTE
             )
+            if report_only:
+                note += REPORT_ONLY_RULE + "\n\n"
             if job.prompt_version not in (LEGACY_VERSION, "agent-v2"):
                 # ADR 0141: the session may have started under the old wording, so the rule is restated here
                 note += REFUSAL_RULE + "\n\n"
@@ -768,6 +799,8 @@ def make_agent(
             preamble = {LEGACY_VERSION: PREAMBLE_V1, "agent-v2": PREAMBLE_V2}.get(
                 job.prompt_version, PREAMBLE
             )
+            if report_only:
+                preamble = PREAMBLE_REPORT_ONLY
             prompt = (
                 preamble.format(branch=branch, check=profile.check or "the project's check")
                 + brief.text
@@ -783,14 +816,30 @@ def make_agent(
         def finish(outcome: str, reason: str | None, *, delivery: bool = False, decision: dict | None = None,
                    pushed: bool = False, pr: dict | None = None, stop: dict | None = None) -> bytes:  # fmt: skip
             # a decision opens no PR; a PR the worker just closed (a seed, ADR 0140) is the one to record
-            pr = pr or (None if decision else pr_lookup(path, branch))
+            has_pr = None
+            if delivery and report_only:
+                has_pr, pr = open_pr()  # "no PR" must be confirmed (ADR 0148)
+            else:
+                pr = pr or (None if decision else pr_lookup(path, branch))
             if (
                 delivery
             ):  # "done" is a PR and a passed check; the one gh lookup decides which failure it is
-                check = seen["doc"].get("structured_output")
-                check = check.get("check") if isinstance(check, dict) else None
+                answer = seen["doc"].get("structured_output")
+                answer = answer if isinstance(answer, dict) else {}
+                check = answer.get("check")
                 passed = isinstance(check, dict) and check.get("passed") is True
-                if pr is None:
+                if report_only:
+                    # ADR 0148: done is a report, a passed check and no PR. In this order: what was published first
+                    report = answer.get("report")
+                    if has_pr:
+                        outcome, reason = "failed", "unexpected_pr"
+                    elif has_pr is None:
+                        outcome, reason = "failed", "pr_unknown"
+                    elif not (isinstance(report, str) and report.strip()):
+                        outcome, reason = "failed", "no_report"
+                    elif not passed:
+                        outcome, reason = "failed", "check_failed"
+                elif pr is None:
                     outcome, reason = "failed", "not_delivered"
                 elif not passed:
                     outcome, reason = "failed", "check_failed"
@@ -834,18 +883,24 @@ def make_agent(
                       "auto_merge": stop.get("auto_merge") is not False}  # fmt: skip
             return finish("failed", reason, pr=pr, stop=stop)
 
-        def open_pr() -> bool | None:
-            """Whether the job's branch has an open PR: True, False (confirmed none) or None (gh cannot say).
+        def open_pr() -> tuple[bool | None, dict | None]:
+            """Whether the job's branch has a PR (any state): True, False (confirmed none) or None (gh cannot say),
+            and the PR when there is one.
             `gh pr view` answers None for "no PR" and for a gh failure alike, so an empty answer is confirmed by the
             job's PR list, which tells the two apart. The list is by the attempt's branch: a follow-up's own job id
             never names it, as the branch is the first job's. Shared by the two pushes of the worker that must not
-            land on a PR with auto-merge on: a decision stop (ADR 0129) and a time limit (ADR 0142)."""
+            land on a PR with auto-merge on, a decision stop (ADR 0129) and a time limit (ADR 0142), and by the
+            outcome of a report-only job (ADR 0148)."""
             found = pr_lookup(path, branch)
+            if found is not None:
+                return True, found
             listed = branch.removeprefix("agent/") if branch else job.job_id
-            rows = [] if found is not None else pr_list(profile.repo, listed)
-            if found is not None or any(r["head"] == branch for r in rows or []):
-                return True
-            return None if rows is None else False
+            rows = pr_list(profile.repo, listed)
+            for r in rows or []:
+                if r["head"] == branch:
+                    # the list has no url and no auto-merge flag: an open PR counts as having it on
+                    return True, {"number": r["number"], "url": "", "auto_merge": r["state"] == "OPEN"}  # fmt: skip
+            return (None if rows is None else False), None
 
         def seed_hand_back(also: str | None = None) -> bytes | None:
             """ADR 0140: a seed (a private, git-ignored input) in any commit of the job ends it as a failed hand-back
@@ -886,10 +941,12 @@ def make_agent(
             sha = worktree.branch_sha(path, branch)
             if (stopped := seed_hand_back(sha)) is not None:
                 return stopped
+            if report_only:  # ADR 0148: the commits stay in the worktree
+                return finish("failed", e.reason, pushed=False)
             pushed = False
             if sha is not None and sha != base:  # no empty branch is created
                 try:
-                    state = open_pr()
+                    state = open_pr()[0]
                 except Exception as err:  # noqa: BLE001 - a lookup that fails is "cannot tell"
                     log.warning(
                         "agent PR lookup failed (%s)",
@@ -937,7 +994,7 @@ def make_agent(
                 decision = parse_decision(seen["doc"]["structured_output"]["decision"])
                 if decision is None:
                     return finish("failed", "bad_output")
-                state = open_pr()  # see there: True, False, or None when gh cannot say
+                state = open_pr()[0]  # see there: True, False, or None when gh cannot say
                 if state is True:
                     # a PR is open: the agent is delivering, so the stop is dropped and the normal path decides
                     log.warning(
@@ -955,7 +1012,7 @@ def make_agent(
                     may_push = False
             if decision is not None:
                 pushed = False
-                if may_push:
+                if may_push and not report_only:  # ADR 0148: nothing committed or pushed for it
                     pushed = worktree.save_and_push(path, branch, base, profile.seed_files)
                     if not pushed:
                         if (

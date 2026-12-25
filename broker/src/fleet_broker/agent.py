@@ -2,6 +2,7 @@
 
     fleet-agent submit BRIEF --profile P --base COMMIT [--model claude-sonnet] [--requires NAME ...] [--serial-group G]
                        [--after JOB_ID ...]   (ADR 0130: start once those jobs are done and merged; --base "after")
+                       [--report-only]   (ADR 0148: a report and no PR; its follow-ups stay report-only)
     fleet-agent wait JOB_ID [--interval SECONDS] [--timeout MINUTES]   (exit 4: failed, 5: needs a decision)
     fleet-agent watch JOB_ID [--interval SECONDS] [--timeout MINUTES]  (inbox files only, no token; same exits;
         an answered decision is followed to its follow-up job)
@@ -183,15 +184,19 @@ def _check_text(text: str) -> str:
 
 
 def _submit_job(env: dict[str, str], text: str, base: str, profile: str, model: str, requires: list[str],
-                serial_group: str | None, before_post=None, after: list[str] | None = None) -> str:  # fmt: skip
+                serial_group: str | None, before_post=None, after: list[str] | None = None,
+                report_only: bool = False) -> str:  # fmt: skip
     """Write the brief to the outbox and post its job; returns the job id. The one path for CLI and relay.
-    `after` (ADR 0130) goes in the brief too (without it the worker cannot find the predecessors' branches)."""
+    `after` (ADR 0130) goes in the brief too (without it the worker cannot find the predecessors' branches).
+    `report_only` (ADR 0148) goes in the brief alone."""
     transfer.broker_from_env(env)  # a missing token stops us before anything is written
     requires = sorted({f"profile:{profile}", *requires})
     doc = {"schema": BRIEF_SCHEMA, "profile": profile, "base_commit": base, "requires": requires,
            "text": text, "nonce": secrets.token_hex(8)}  # fmt: skip
     if after:
         doc["after"] = list(after)  # only when given: a brief without it hashes as before
+    if report_only:
+        doc["report_only"] = True  # likewise
     sha = write_brief(folder(env, "FLEET_AGENT_OUTBOX", "outbox"), doc)
     job = {"job_id": job_id_for(sha), "input_sha256": sha, "model": model, "prompt_version": PROMPT_VERSION,
            "data_class": "derived", "transport": "tailnet", "requires": requires, "batch": BATCH}  # fmt: skip
@@ -210,10 +215,9 @@ def submit(a: argparse.Namespace, env: dict[str, str]) -> int:
         raise ValueError("--base is required (a 40-character commit id)")
     _check_submit(base, a.profile, a.model, a.requires, a.serial_group, after)
     text = _read_brief(a.brief)
-    print(
-        _submit_job(env, text, base, a.profile, a.model, a.requires, a.serial_group, after=after),
-        flush=True,
-    )
+    job_id = _submit_job(env, text, base, a.profile, a.model, a.requires, a.serial_group, after=after,
+                         report_only=a.report_only)  # fmt: skip
+    print(job_id, flush=True)
     return 0
 
 
@@ -293,7 +297,8 @@ def follow_up(a: argparse.Namespace, env: dict[str, str]) -> int:
     return 0
 
 
-_SUBMIT_KEYS = {"kind", "brief", "base", "profile", "requires", "serial_group", "model", "after"}
+_SUBMIT_KEYS = {"kind", "brief", "base", "profile", "requires", "serial_group", "model", "after",
+                "report_only"}  # fmt: skip
 _FOLLOW_UP_KEYS = {"kind", "job_id", "message"}
 
 
@@ -355,6 +360,8 @@ def _parse_request(raw: bytes | None) -> dict:
         isinstance(doc["after"], list) and all(isinstance(r, str) for r in doc["after"])
     ):
         raise ValueError("after is a list of text")
+    if "report_only" in doc and type(doc["report_only"]) is not bool:  # 1 == True: not a bool
+        raise ValueError("report_only is true or false")
     return doc
 
 
@@ -505,7 +512,8 @@ class _Relay:
         text = _check_text(doc["brief"])
         self._cap()
         return _submit_job(self.env, text, doc["base"], profile, model, requires,
-                           doc.get("serial_group"), self._attempt, after)  # fmt: skip
+                           doc.get("serial_group"), self._attempt, after,
+                           doc.get("report_only", False))  # fmt: skip
 
     def _outcome(self, raw: bytes | None, plain: bool, valid: bool) -> tuple[dict, str]:
         """The result document and the stdout line. Never raises except _Unsafe; reasons are fixed text or a type name."""
@@ -1165,6 +1173,11 @@ def _parser() -> argparse.ArgumentParser:
         "--requires", nargs="*", default=[], help="requirement names, e.g. ghidra game:<16 hex>"
     )
     s.add_argument("--serial-group", help="at most one job of this group runs at a time")
+    s.add_argument(
+        "--report-only",
+        action="store_true",
+        help="the job delivers a report and no PR, and nothing is pushed; its follow-ups too (ADR 0148)",
+    )
     w = sub.add_parser(
         "wait", help="block until the hand-back is back; prints it (exit 4: outcome failed)"
     )

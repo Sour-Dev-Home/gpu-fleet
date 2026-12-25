@@ -30,6 +30,9 @@ class Brief:
     after: tuple[
         str, ...
     ] = ()  # ADR 0130: the jobs whose merged work the base must hold (base_commit "after")
+    report_only: bool = (
+        False  # ADR 0148: a report and no PR; a follow-up takes it from the first job's record
+    )
 
 
 def parse_brief(raw: bytes) -> Brief:
@@ -66,4 +69,7 @@ def parse_brief(raw: bytes) -> Brief:
         raise BadBrief("text")
     if not (isinstance(req, list) and all(isinstance(r, str) for r in req)):
         raise BadBrief("requires")
-    return Brief(profile, tuple(req), base, text, after=tuple(after))
+    report_only = doc.get("report_only", False)
+    if type(report_only) is not bool:  # 1 == True: not a bool
+        raise BadBrief("report_only")
+    return Brief(profile, tuple(req), base, text, after=tuple(after), report_only=report_only)

@@ -36,6 +36,19 @@ def test_a_bad_brief_names_what_is_wrong(raw, code):
     assert e.value.code == code
 
 
+def test_a_brief_may_be_report_only():
+    assert parse_brief(brief_bytes(BASE, report_only=True)).report_only is True
+    assert parse_brief(brief_bytes(BASE, report_only=False)).report_only is False
+    assert parse_brief(brief_bytes(BASE)).report_only is False  # a brief without it is as before
+
+
+@pytest.mark.parametrize("value", ["true", 1, 0, None, []])
+def test_report_only_is_a_strict_boolean(value):
+    with pytest.raises(BadBrief) as e:
+        parse_brief(brief_bytes(BASE, report_only=value))
+    assert e.value.code == "report_only"
+
+
 def test_a_brief_may_come_after_jobs_with_the_after_base():
     b = parse_brief(brief_bytes("after", after=["agent-1", "agent-2"]))
     assert (b.base_commit, b.after) == ("after", ("agent-1", "agent-2"))

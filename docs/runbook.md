@@ -1413,7 +1413,8 @@ hand-back.
    Update every worker before anything posts `agent-v3` jobs (the relay, `fleet-agent`): the broker hands a worker only
    jobs whose prompt version it lists, so a worker without `agent-v3` never claims them and they wait queued.
    While a job runs it copies a progress report to the desktop every 5 minutes (below). At start it removes the worktrees whose PR is merged or closed,
-   and those of attempts that failed (or never handed back) without a PR more than 7 days ago; branches stay.
+   and those of attempts that failed (or never handed back) without a PR more than 7 days ago, `done` report-only ones
+   included (ADR 0148); branches stay.
 
 ### Submitting from the desktop
 
@@ -1430,6 +1431,17 @@ Both need `FLEET_BROKER_URL` and `FLEET_ADMIN_TOKEN` (`./scripts/with-secrets.ps
 `%LOCALAPPDATA%\fleet\agent\outbox`, hand-backs arrive in `...\inbox` (override with `FLEET_AGENT_OUTBOX`,
 `FLEET_AGENT_INBOX`; on the laptop, `FLEET_AGENT_REMOTE_OUTBOX` / `_INBOX` name the same folders relative to the
 desktop user's home).
+
+**Report-only jobs (ADR 0148).** For a job that measures or researches and should open no PR, add `--report-only` to
+`submit`. The agent is told to deliver a report and push nothing. It is `done` only with a non-blank report, a passed
+check (here: everything the brief asked for was done) and no PR for its branch. The worker pushes nothing for it, not
+at a decision stop and not at the time limit (`pushed: false`). Follow-ups stay report-only. The profile's
+`handback_checks` run as for any job. A job `--after` it with `--base after` is blocked (it has no PR); give a 40-hex
+`--base` instead. Its worktree goes 7 days after its newest attempt, at a worker start: the branch stays, uncommitted
+files do not, so ask for what matters in the report.
+
+**Rollout order:** update and restart the laptop's worker first, then restart the relay (and use `--report-only`). A
+worker without this change ignores the flag: the agent is told to open a PR, and no PR reads `not_delivered`.
 
 `fleet-agent list [--limit N] [--offline] [--json]` shows the outbox's jobs, newest first (default 20): time, id,
 profile, base, broker state (`?` if the broker is unreachable; `blocked by <id>` for a queued job whose predecessor is
@@ -1507,11 +1519,12 @@ name gets `rejected-<8 hex>.result.json`. Two kinds, and any other key or type i
 ```json
 {"kind": "submit", "brief": "<text>", "base": "<40 hex>", "profile": "metaphor",
  "requires": ["ghidra"], "serial_group": "geometry", "model": "claude-sonnet",
- "after": ["agent-<20 hex>"]}
+ "after": ["agent-<20 hex>"], "report_only": true}
 {"kind": "follow_up", "job_id": "agent-...", "message": "<text>"}
 ```
 
-(`requires`, `serial_group`, `model` and `after` are optional. `after` is a list of 1-10 different job ids of the form
+(`requires`, `serial_group`, `model`, `after` and `report_only` are optional. `report_only` is `true` or `false` and
+nothing else (ADR 0148); a follow-up takes it from the first job, so a follow-up request has no such key. `after` is a list of 1-10 different job ids of the form
 `agent-<20 hex>` that this relay submitted in this run (like a follow-up; after a relay restart, chain with
 `fleet-agent submit --after` by hand), and `"base": "after"` is accepted instead of 40 hex only when `after` is given,
 ADR 0130; a chain is posted by writing the second request with the first's job id once its result file shows it. A bad
@@ -1615,7 +1628,10 @@ changed. A job already running keeps the version it started with.
 | Symptom | What to do |
 |---|---|
 | `wait` exits 4: `job <id> failed: setup` | A profile `preflight` command failed on the laptop (the report names it and its exit code); claude never ran and no worktree was kept. Fix the machine (install the tool), then submit again. |
-| `wait` exits 4: `job <id> failed: not_delivered` or `check_failed` | The agent ended with no PR (`not_delivered`), or opened one whose check did not pass (`check_failed`). Read the report; send a `follow-up` or resume by hand as below. |
+| `wait` exits 4: `job <id> failed: not_delivered` or `check_failed` | The agent ended with no PR (`not_delivered`), or opened one whose check did not pass (`check_failed`). Read the report; send a `follow-up` or resume by hand as below. A job that was meant to open no PR: submit it with `--report-only`. |
+| `wait` exits 4: `job <id> failed: no_report` | A report-only job (ADR 0148) ended with a blank report. Send a `follow-up` asking for it: the session and worktree are kept. |
+| `wait` exits 4: `job <id> failed: unexpected_pr` | A report-only job's branch has a PR (open, merged or closed). The hand-back carries its number. Look at it first: close it and turn auto-merge off if it should not merge. A follow-up of that job reads `unexpected_pr` again while the PR exists. |
+| `wait` exits 4: `job <id> failed: pr_unknown` | `gh` on the laptop could not say whether a report-only job's branch has a PR (offline, not logged in). The report is there. Check `gh auth status` on the laptop and look for a PR of `agent/<id>`; a `follow-up` checks again. |
 | `wait` exits 4: `job <id> failed: bad_output` | The agent ran, but the hand-back check still failed after two resumes. The job is done at the broker (not rerun); the hand-back carries the PR if one was opened and the session id. Send the fix with `fleet-agent follow-up <id> "..."`, or resume by hand on the laptop with `claude --resume <session id>` in its worktree (`<worktrees>\registry.json` lists each attempt). |
 | `wait` exits 4: `failed: timeout` or `failed: model_error` | The time limit, or claude exited with an error, after the agent had started. As above: a follow-up resumes the same session in the same worktree. A failed attempt without a PR keeps its worktree 7 days, then the worker removes it at start (the branch stays). |
 | `wait` or `watch` exits 5: `needs a decision` | Not a failure: the agent asked. Read `decision` in the hand-back (`watch` prints it), answer with `fleet-agent follow-up <id> "..."`. The branch is pushed without a PR. |
