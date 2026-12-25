@@ -293,10 +293,13 @@ def _removable(
     """A worktree goes when its PR is merged or closed (spec decision 11). Without a PR, it goes 7 days after its
     newest attempt when no attempt in it is done: a failed attempt, or one that never handed back (a crash, the usage
     limit). A done report-only attempt goes the same way (ADR 0148): it never gets a PR. Any other done attempt
-    without a PR, or one migrated from the old registry, keeps it for a human."""
+    without a PR, or one migrated from the old registry, keeps it for a human. A report-only job's worktree waits the
+    7 days even when its PR is merged or closed (it should have had none, and a person may want to look)."""
     prs = [a["pr"] for a in group if isinstance(a.get("pr"), int)]
     if prs:
-        return pr_state(Path(path), prs[-1]) in ("MERGED", "CLOSED")
+        closed = pr_state(Path(path), prs[-1]) in ("MERGED", "CLOSED")
+        if not closed or not any(a.get("report_only") is True for a in group):
+            return closed
     if any(
         (a.get("outcome") == "done" and a.get("report_only") is not True) or a.get("migrated")
         for a in group
@@ -329,8 +332,11 @@ def cleanup(registry: "Registry", pr_state: Callable[[Path, int], str | None]) -
             if not _removable([a for _, a in members], pr_state, path, now):
                 continue
             # ADR 0148: nothing of a report-only job is pushed, so commits on a detached HEAD exist only here
-            if any(a.get("report_only") is True for _, a in members) and not _head_on_a_branch(
-                path
+            # A folder deleted by hand has no HEAD to read: its entry goes, as any job's does
+            if (
+                any(a.get("report_only") is True for _, a in members)
+                and Path(path).is_dir()
+                and not _head_on_a_branch(path)
             ):
                 log.warning(
                     "agent worktree of job %s kept: its HEAD is not on any branch, or git cannot say",

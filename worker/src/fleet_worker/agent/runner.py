@@ -732,6 +732,51 @@ def make_agent(
                                model=job.model, repo=str(profile.repo), follow_up_of=brief.follow_up_of, base=base,
                                **({"report_only": True, "origin": origin} if report_only else {}))  # fmt: skip
 
+        def listed_pr(r: dict) -> dict:
+            # the list has no url and no auto-merge flag: an open PR counts as having it on. "head": whose PR it is
+            return {"number": r["number"], "url": "", "auto_merge": r["state"] == "OPEN", "head": r["head"]}  # fmt: skip
+
+        def report_prs() -> tuple[bool | None, dict | None, list[dict]]:
+            """A report-only job's PRs (ADR 0148), over every branch of the first job: open_pr's answer, and the PRs
+            the list shows open. Never raises: a lookup that does is one that could not answer."""
+            unanswered = []
+
+            def ask(query):
+                try:
+                    answer, failed = query(), False
+                except Exception as err:  # noqa: BLE001 - "cannot tell", never a lost hand-back
+                    log.warning(
+                        "agent PR lookup failed (%s)",
+                        type(err).__name__,
+                        extra={"job_id": job.job_id},
+                    )
+                    answer, failed = None, True
+                unanswered.append(failed)
+                return answer
+
+            own = ask(lambda: pr_lookup(path, branch))
+            # The first job's id finds every branch through the search, which can lag behind a new PR. Its exact
+            # query covers agent/<id> only, so the attempts' own -N branches are asked about by name too.
+            recorded = ask(lambda: [a.get("branch") for a in registry.attempts(origin)]) or []
+            names = [origin] + [b.removeprefix("agent/") for b in [*recorded, branch] if b]
+            rows = []
+            for listed in dict.fromkeys(names):
+                answer = ask(lambda listed=listed: pr_list(profile.repo, listed))
+                if answer is None:
+                    unanswered.append(True)
+                rows += after.of_job(answer or [], origin)
+            opened = [listed_pr(r) for r in rows if r["state"] == "OPEN"]
+            # this branch's own (it has the url), unless the list says it is no longer open and another one is
+            if own and (
+                not opened
+                or own["number"] in {p["number"] for p in opened}
+                or own["number"] not in {r["number"] for r in rows}
+            ):
+                return True, own, opened
+            if rows:
+                return True, opened[0] if opened else listed_pr(rows[0]), opened
+            return (None if any(unanswered) else False), None, opened
+
         def open_pr() -> tuple[bool | None, dict | None]:
             """Whether the job has a PR (any state): True, False (confirmed none) or None (gh cannot say), and the PR
             when there is one. A normal job's is the attempt's branch's. A report-only job's is that of any branch of
@@ -740,19 +785,16 @@ def make_agent(
             job's PR list, which tells the two apart. A follow-up's own job id never names the list, as the branch is
             the first job's. Shared by the two pushes of the worker that must not land on a PR with auto-merge on, a
             decision stop (ADR 0129) and a time limit (ADR 0142), and by the hand-back of a report-only job."""
+            if report_only:
+                return report_prs()[:2]
             found = pr_lookup(path, branch)
             if found is not None:
                 return True, found
             listed = branch.removeprefix("agent/") if branch else job.job_id
-            rows = pr_list(profile.repo, origin if report_only else listed)
-            if report_only:
-                # an open one first: it is the one that can still merge
-                mine = sorted(after.of_job(rows or [], origin), key=lambda r: r["state"] != "OPEN")
-            else:
-                mine = [r for r in rows or [] if r["head"] == branch]
-            for r in mine:
-                # the list has no url and no auto-merge flag: an open PR counts as having it on
-                return True, {"number": r["number"], "url": "", "auto_merge": r["state"] == "OPEN"}  # fmt: skip
+            rows = pr_list(profile.repo, listed)
+            for r in rows or []:
+                if r["head"] == branch:
+                    return True, listed_pr(r)
             return (None if rows is None else False), None
 
         def pr_state_of(has_pr: bool | None, pr: dict | None) -> str:
@@ -861,8 +903,13 @@ def make_agent(
             if report_only:
                 # ADR 0148: every ending says what gh says about every attempt's branch; "no PR" must be confirmed.
                 # `looked` is the answer a decision stop already got.
-                has_pr, found = looked or open_pr()
+                has_pr, found, opened = (*looked, []) if looked else report_prs()
                 pr = pr or found
+                if stop is not None:
+                    # the stop saw this attempt's branch only: another open PR means the job's PRs are not stopped
+                    other = next((p for p in opened if p["number"] != stop.get("number")), None)
+                    if other:
+                        pr, stop = other, {**stop, "stopped": False}
                 pr_state = pr_state_of(has_pr, pr)
             else:
                 pr = pr or (None if decision else pr_lookup(path, branch))
@@ -888,8 +935,11 @@ def make_agent(
                     outcome, reason = "failed", "not_delivered"
                 elif not passed:
                     outcome, reason = "failed", "check_failed"
+            # cleanup goes by the recorded PR, so a report-only attempt records only its own branch's (ADR 0148); a
+            # PR with no "head" came from a lookup of this branch
+            mine = pr and (not report_only or pr.get("head", branch) == branch)
             registry.update(
-                job.job_id, attempt, outcome=outcome, **({"pr": pr["number"]} if pr else {})
+                job.job_id, attempt, outcome=outcome, **({"pr": pr["number"]} if mine else {})
             )
             log.info(
                 "agent session ended", extra={"job_id": job.job_id, "status": reason or outcome}

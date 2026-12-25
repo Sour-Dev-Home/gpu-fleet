@@ -26,7 +26,9 @@ The submitter says up front that a job delivers a report and no PR. The agent ca
 - **Which PRs.** Those of every branch of the first job, `agent/<id>` and `agent/<id>-N`: an attempt that crashed or
   hit the usage limit may have left one. Every hand-back of a report-only job looks, and says so in `pr_state`
   (`none`, `found`, `unknown`). A decision stop with a PR is `unexpected_pr` and keeps the `decision`; without one, or
-  when `gh` cannot say, it stays `needs_decision`.
+  when `gh` cannot say, it stays `needs_decision`. `gh`'s search can lag behind a new PR, so each attempt's recorded
+  branch is also asked about by name. A PR from any query counts as found; with none, a query that failed or raised
+  is `unknown`. After a seed (ADR 0140) `pr_stopped` is false while a PR of another attempt's branch is open.
 - **Follow-ups** stay report-only. The worker reads this from its own record of the first job, not from the follow-up
   request. A record written before this change is a normal job.
 - **The worker pushes nothing** for a report-only job: not at a decision stop (ADR 0129) and not at a time limit
@@ -34,7 +36,8 @@ The submitter says up front that a job delivers a report and no PR. The agent ca
 - **Hand-back checks** run as for any job. A check that still fails after two resumes is `bad_output`.
 - **Worktree.** A `done` report-only job has no PR to merge, so its worktree goes like a failed attempt's: 7 days
   after its newest attempt, at a worker start. The branch and its commits stay. It is kept while its `HEAD` is on no
-  branch, or `git` cannot say.
+  branch, or `git` cannot say. A PR of an attempt's own branch is recorded on that attempt: while open it keeps the
+  worktree, and merged or closed it still waits the 7 days.
 
 ## Consequences
 
