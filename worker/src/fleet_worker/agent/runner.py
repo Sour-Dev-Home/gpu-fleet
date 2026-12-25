@@ -736,9 +736,9 @@ def make_agent(
             # the list has no url and no auto-merge flag: an open PR counts as having it on. "head": whose PR it is
             return {"number": r["number"], "url": "", "auto_merge": r["state"] == "OPEN", "head": r["head"]}  # fmt: skip
 
-        def report_prs() -> tuple[bool | None, dict | None, list[dict]]:
-            """A report-only job's PRs (ADR 0148), over every branch of the first job: open_pr's answer, and the PRs
-            the list shows open. Never raises: a lookup that does is one that could not answer."""
+        def report_prs() -> tuple[bool | None, dict | None, list[dict], bool]:
+            """A report-only job's PRs (ADR 0148), over every branch of the first job: open_pr's answer, the PRs the
+            list shows open, and whether every lookup answered. Never raises: a lookup that does did not answer."""
             unanswered = []
 
             def ask(query):
@@ -766,16 +766,17 @@ def make_agent(
                     unanswered.append(True)
                 rows += after.of_job(answer or [], origin)
             opened = [listed_pr(r) for r in rows if r["state"] == "OPEN"]
+            sure = not any(unanswered)
             # this branch's own (it has the url), unless the list says it is no longer open and another one is
             if own and (
                 not opened
                 or own["number"] in {p["number"] for p in opened}
                 or own["number"] not in {r["number"] for r in rows}
             ):
-                return True, own, opened
+                return True, own, opened, sure
             if rows:
-                return True, opened[0] if opened else listed_pr(rows[0]), opened
-            return (None if any(unanswered) else False), None, opened
+                return True, opened[0] if opened else listed_pr(rows[0]), opened, sure
+            return (False if sure else None), None, opened, sure
 
         def open_pr() -> tuple[bool | None, dict | None]:
             """Whether the job has a PR (any state): True, False (confirmed none) or None (gh cannot say), and the PR
@@ -903,13 +904,17 @@ def make_agent(
             if report_only:
                 # ADR 0148: every ending says what gh says about every attempt's branch; "no PR" must be confirmed.
                 # `looked` is the answer a decision stop already got.
-                has_pr, found, opened = (*looked, []) if looked else report_prs()
+                has_pr, found, opened, sure = (*looked, [], True) if looked else report_prs()
                 pr = pr or found
                 if stop is not None:
-                    # the stop saw this attempt's branch only: another open PR means the job's PRs are not stopped
+                    # the stop saw this attempt's branch only: another open PR means the job's PRs are not stopped. It
+                    # is the one to name, unless the stop's own may be open too: that one holds the seed.
                     other = next((p for p in opened if p["number"] != stop.get("number")), None)
                     if other:
-                        pr, stop = other, {**stop, "stopped": False}
+                        pr = other if stop.get("stopped") is True else pr
+                        stop = {**stop, "stopped": False}
+                    elif stop.get("stopped") is True and not sure:
+                        stop = {**stop, "stopped": None}  # another branch could not be asked about
                 pr_state = pr_state_of(has_pr, pr)
             else:
                 pr = pr or (None if decision else pr_lookup(path, branch))

@@ -332,7 +332,7 @@ def cleanup(registry: "Registry", pr_state: Callable[[Path, int], str | None]) -
             if not _removable([a for _, a in members], pr_state, path, now):
                 continue
             # ADR 0148: nothing of a report-only job is pushed, so commits on a detached HEAD exist only here
-            # A folder deleted by hand has no HEAD to read: its entry goes, as any job's does
+            # A folder deleted by hand has no HEAD to read: its entry goes, unless a PR is recorded and gh cannot say
             if (
                 any(a.get("report_only") is True for _, a in members)
                 and Path(path).is_dir()

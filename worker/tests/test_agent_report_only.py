@@ -479,9 +479,9 @@ def test_a_lookup_that_raises_is_unknown_and_keeps_the_hand_back(
 # the worker's PR stop and another attempt's PR
 
 
-def stopped_job(env, monkeypatch, named, listed):
-    """A report-only job that commits a seed: the stop closes PR `named` (None: none) and says stopped."""
-    stop = {"number": named, "url": "u" if named else None, "auto_merge": False, "stopped": True}
+def stopped_job(env, monkeypatch, named, listed, stopped=True):
+    """A report-only job that commits a seed: the stop is about PR `named` (None: none) and says `stopped`."""
+    stop = {"number": named, "url": "u" if named else None, "auto_merge": False, "stopped": stopped}
     own = {"number": named, "url": "u", "auto_merge": False} if named else None
     runner, base, _remote = seeded(
         env,
@@ -512,6 +512,24 @@ def test_a_stop_stays_stopped_when_no_other_pr_is_open(env, monkeypatch):
     hb = stopped_job(env, monkeypatch, 5, listed)
     assert (hb["pr_stopped"], hb["pr"]["number"]) == (True, 5)
     assert attempts(env, "agent-q")[0]["pr"] == 5
+
+
+@pytest.mark.parametrize("stopped", [False, None])
+def test_a_pr_that_could_not_be_stopped_stays_the_one_named(env, monkeypatch, stopped):
+    """It holds the seed: another attempt's open PR must not hide it, here or from cleanup."""
+    listed = [
+        {"number": 9, "state": "OPEN", "head": "agent/agent-q-2"},
+        {"number": 5, "state": "OPEN", "head": "agent/agent-q"},
+    ]
+    hb = stopped_job(env, monkeypatch, 5, listed, stopped=stopped)
+    assert (hb["pr_stopped"], hb["pr"]["number"]) == (False, 5)
+    assert attempts(env, "agent-q")[0]["pr"] == 5
+
+
+@pytest.mark.parametrize("named", [None, 5])
+def test_a_stop_is_not_trusted_when_the_other_branches_could_not_be_asked(env, monkeypatch, named):
+    hb = stopped_job(env, monkeypatch, named, None)
+    assert hb["pr_stopped"] is None and hb["pr_state"] == ("found" if named else "unknown")
 
 
 # which PR the registry records, and what cleanup does with it

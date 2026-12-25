@@ -28,7 +28,8 @@ The submitter says up front that a job delivers a report and no PR. The agent ca
   (`none`, `found`, `unknown`). A decision stop with a PR is `unexpected_pr` and keeps the `decision`; without one, or
   when `gh` cannot say, it stays `needs_decision`. `gh`'s search can lag behind a new PR, so each attempt's recorded
   branch is also asked about by name. A PR from any query counts as found; with none, a query that failed or raised
-  is `unknown`. After a seed (ADR 0140) `pr_stopped` is false while a PR of another attempt's branch is open.
+  is `unknown`. After a seed (ADR 0140) `pr_stopped` is false while a PR of another attempt's branch is open, and null
+  when one of those queries got no answer.
 - **Follow-ups** stay report-only. The worker reads this from its own record of the first job, not from the follow-up
   request. A record written before this change is a normal job.
 - **The worker pushes nothing** for a report-only job: not at a decision stop (ADR 0129) and not at a time limit
@@ -36,8 +37,9 @@ The submitter says up front that a job delivers a report and no PR. The agent ca
 - **Hand-back checks** run as for any job. A check that still fails after two resumes is `bad_output`.
 - **Worktree.** A `done` report-only job has no PR to merge, so its worktree goes like a failed attempt's: 7 days
   after its newest attempt, at a worker start. The branch and its commits stay. It is kept while its `HEAD` is on no
-  branch, or `git` cannot say. A PR of an attempt's own branch is recorded on that attempt: while open it keeps the
-  worktree, and merged or closed it still waits the 7 days.
+  branch, or `git` cannot say. A PR that an attempt finds on its own branch is recorded on it: while open it keeps the
+  worktree, and merged or closed it still waits the 7 days. A PR of an attempt that crashed is not recorded, so that
+  worktree goes after the 7 days even with the PR open.
 
 ## Consequences
 
@@ -45,8 +47,9 @@ The submitter says up front that a job delivers a report and no PR. The agent ca
   has no PR. A 40-hex `--base` only waits for it to be done (ADR 0130).
 - "Push nothing" is an instruction to the agent. The worker does not check the remote, so a push without a PR, or a PR
   from a branch outside the job's own names, is not seen.
-- Asking by name happens only when `gh`'s search finds nothing. When it finds one PR of the job but lags on another, the
-  other is not seen: the job still fails as `unexpected_pr`, but after a seed `pr_stopped` could wrongly stay true.
+- A branch is asked about by exact name only when the search for its name finds nothing. A lagging PR of `agent/<id>`
+  can hide behind a listed one of `agent/<id>-2`: the job still fails as `unexpected_pr`, but after a seed
+  `pr_stopped` could wrongly stay true.
 - A job with a closed or merged PR on any of its branches cannot become `done` by a follow-up: submit a new job.
 - Uncommitted files in the worktree are lost when the worktree is removed. Anything to keep goes in the report.
 - **An un-updated worker ignores the field.** It gives the normal preamble, so the agent is told to open a PR, the
