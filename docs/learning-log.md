@@ -2447,3 +2447,5 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   outcome.
 - **Concept: three answers, not two.** "There is no PR" and "I could not ask" are different, and only the first may
   count as success (`pr_unknown` otherwise). It is the same rule as a health check: a timeout is not a pass.
+- **Review catch:** "no PR" was asked about the running attempt's branch only, so a rerun could read `done` while the
+  first attempt's PR was open. A retried job's side effects belong to the job, not to the attempt.

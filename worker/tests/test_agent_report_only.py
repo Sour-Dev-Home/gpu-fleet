@@ -141,6 +141,104 @@ def test_a_gh_that_cannot_say_is_pr_unknown(env, monkeypatch):
     )
 
 
+# a PR from any attempt of the job
+
+
+def test_a_rerun_sees_the_pr_of_its_first_attempt(env, monkeypatch):
+    found, asked = [], []
+
+    def listed(repo, job_id):
+        asked.append(job_id)
+        return list(found)
+
+    runner, _repo, base = make_runner(env, monkeypatch, pr_lookup=no_pr, pr_list=listed)
+    assert run(runner, report_only(base), job_id="agent-a")["outcome"] == "done"
+    found.extend(rows()(None, None))  # the first attempt's branch has a PR
+    for hb in (
+        run(runner, report_only(base), job_id="agent-a"),  # the rerun, on agent/agent-a-2
+        run(runner, follow_up("agent-a", "again"), job_id="agent-b"),
+        run(runner, follow_up("agent-b", "once more"), job_id="agent-c"),
+    ):
+        assert (hb["outcome"], hb["reason"]) == ("failed", "unexpected_pr")
+        assert hb["pr"] == {"number": 9, "url": ""} and hb["pr_state"] == "found"
+    assert attempts(env, "agent-a")[1]["branch"] == "agent/agent-a-2"
+    assert set(asked) == {"agent-a"}
+
+
+def test_a_pr_of_a_similar_id_is_not_the_jobs(env, monkeypatch):
+    heads = ["agent/agent-ab", "agent/agent-a-x", "agent/agent-a-2-3", "agent/agent"]
+    listed = [{"number": 9, "state": "OPEN", "head": h} for h in heads]
+    runner, _repo, base = make_runner(
+        env, monkeypatch, pr_lookup=no_pr, pr_list=lambda repo, job_id: listed
+    )
+    hb = run(runner, report_only(base), job_id="agent-a")
+    assert (hb["outcome"], hb["pr"], hb["pr_state"]) == ("done", None, "none")
+
+
+def test_a_normal_jobs_hand_back_has_no_pr_state(env, monkeypatch):
+    runner, _repo, base = make_runner(env, monkeypatch)
+    assert "pr_state" not in run(runner, brief_bytes(base))
+
+
+# the endings before delivery say what gh says about a PR
+
+
+@pytest.mark.parametrize("mode, reason", [("crash", "model_error"), ("no-stamp", "bad_output")])
+@pytest.mark.parametrize("listed, state", [(rows(), "found"), (rows(head="x"), "none")])
+def test_an_early_failure_carries_the_pr(env, monkeypatch, mode, reason, listed, state):
+    runner, _repo, base = make_runner(env, monkeypatch, mode=mode, pr_lookup=no_pr, pr_list=listed)
+    hb = run(runner, report_only(base), job_id="agent-a")
+    assert (hb["outcome"], hb["reason"], hb["pr_state"]) == ("failed", reason, state)
+    assert (hb["pr"] or {}).get("number") == (9 if state == "found" else None)
+
+
+@pytest.mark.parametrize(
+    "listed, state", [(rows(), "found"), (lambda repo, job_id: None, "unknown")]
+)
+def test_a_time_limit_says_what_gh_says_about_a_pr(env, monkeypatch, listed, state):
+    runner, _repo, base, _remote = timed_out(env, monkeypatch, pr_lookup=no_pr, pr_list=listed)
+    hb = run(runner, report_only(base), job_id="agent-a")
+    assert (hb["reason"], hb["pushed"], hb["pr_state"]) == ("timeout", False, state)
+    assert (hb["pr"] or {}).get("number") == (9 if state == "found" else None)
+
+
+def test_a_preflight_failure_of_a_rerun_carries_the_pr(env, monkeypatch):
+    runner, _repo, base = make_runner(
+        env, monkeypatch, pr_lookup=no_pr, pr_list=rows(), preflight=[["git", "no-such-command"]]
+    )
+    hb = run(runner, report_only(base), job_id="agent-a")
+    assert (hb["reason"], hb["pr_state"], hb["pr"]["number"]) == ("setup", "found", 9)
+
+
+@pytest.mark.parametrize(
+    "listed, state",
+    [(lambda repo, job_id: [], "none"), (lambda repo, job_id: None, "unknown")],
+)
+def test_a_decision_stop_says_whether_gh_confirmed_no_pr(env, monkeypatch, listed, state):
+    runner, _repo, base = make_runner(
+        env, monkeypatch, mode="decision", pr_lookup=no_pr, pr_list=listed
+    )
+    hb = run(runner, report_only(base), job_id="agent-a")
+    assert (hb["outcome"], hb["pushed"], hb["pr"], hb["pr_state"]) == (
+        "needs_decision",
+        False,
+        None,
+        state,
+    )
+    assert hb["decision"]["question"]
+
+
+def test_a_decision_with_a_pr_is_unexpected_and_keeps_the_question(env, monkeypatch):
+    runner, _repo, base = make_runner(
+        env, monkeypatch, mode="decision", pr_lookup=no_pr, pr_list=rows()
+    )
+    hb = run(runner, report_only(base), job_id="agent-a")
+    assert (hb["outcome"], hb["reason"], hb["pr_state"]) == ("failed", "unexpected_pr", "found")
+    assert hb["decision"]["question"] == "Use the cheap or the exact method?"
+    assert hb["pr"]["number"] == 9 and hb["report"] == "stopped to ask"
+    assert len(calls(env)) == 1  # it asked: the hand-back checks do not resume it
+
+
 def test_the_profiles_hand_back_checks_still_run_for_a_report_only_job(env, monkeypatch):
     runner, _repo, base = make_runner(env, monkeypatch, mode="no-stamp", pr_lookup=no_pr)
     hb = run(runner, report_only(base))
@@ -163,6 +261,22 @@ def test_follow_ups_of_a_report_only_job_stay_report_only(env, monkeypatch):
         assert "push nothing and open no PR" in stdin and stdin.endswith("measure once more")
         assert "about your PR" not in stdin and "open the PR" not in stdin
         assert agent_runner.REFUSAL_RULE in stdin
+
+
+@pytest.mark.parametrize("first", ["timeout", "model_error"])
+def test_follow_ups_after_a_failure_stay_report_only(env, monkeypatch, first):
+    if first == "timeout":
+        runner, _repo, base, remote = timed_out(env, monkeypatch, pr_lookup=no_pr)
+    else:
+        runner, repo, base = make_runner(env, monkeypatch, mode="crash", pr_lookup=no_pr)
+        remote = with_remote(env, repo)
+    assert run(runner, report_only(base), job_id="agent-a")["reason"] == first
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
+    hb = run(runner, follow_up("agent-a", "finish it"), job_id="agent-b")
+    assert (hb["outcome"], hb["reason"], hb["pr_state"]) == ("done", None, "none")
+    assert "push nothing and open no PR" in calls(env)[-1]["stdin"]
+    assert attempts(env, "agent-b")[0]["report_only"] is True
+    assert remote_branches(remote) == ""
 
 
 def test_a_registry_entry_from_before_report_only_is_a_normal_job(env, monkeypatch):
@@ -230,3 +344,62 @@ def test_cleanup_takes_a_done_report_only_worktree_like_a_failed_one(env, monkey
     assert worktree.cleanup(later, lambda path, number: None) == ["agent-a", "agent-b"]
     assert not (env / "wt" / "agent-a").exists()
     assert git("rev-parse", "agent/agent-a", cwd=repo) == head  # the commits stay on the branch
+
+
+def detached_commit(wt) -> str:
+    git("checkout", "-q", "--detach", cwd=wt)
+    (wt / "elsewhere.txt").write_text("work\n", encoding="utf-8")
+    git("add", "elsewhere.txt", cwd=wt)
+    git("commit", "-q", "-m", "wip: on a detached HEAD", cwd=wt)
+    return git("rev-parse", "HEAD", cwd=wt)
+
+
+def stale(env):
+    reg = worktree.Registry(env / "wt" / "registry.json")
+    return worktree.Registry(reg.path, now=lambda: reg.now() + worktree.STALE_SECONDS + 1)
+
+
+def kept_warnings(caplog):
+    return [r for r in caplog.records if "not on any branch" in r.getMessage()]
+
+
+def test_cleanup_keeps_a_report_only_worktree_whose_commits_are_on_no_branch(
+    env, monkeypatch, caplog
+):
+    runner, repo, base = make_runner(env, monkeypatch, pr_lookup=no_pr)
+    run(runner, report_only(base), job_id="agent-a")
+    run(runner, follow_up("agent-a", "again"), job_id="agent-b")
+    wt = env / "wt" / "agent-a"
+    sha = detached_commit(wt)
+    with caplog.at_level("WARNING"):
+        assert worktree.cleanup(stale(env), lambda path, number: None) == []
+    assert wt.exists()
+    (warning,) = kept_warnings(caplog)
+    assert warning.job_id == "agent-a"
+    git("branch", "rescued", sha, cwd=repo)  # now a branch holds it
+    assert worktree.cleanup(stale(env), lambda path, number: None) == ["agent-a", "agent-b"]
+    assert not wt.exists()
+
+
+def test_cleanup_keeps_a_report_only_worktree_when_git_cannot_say(env, monkeypatch, caplog):
+    runner, _repo, base = make_runner(env, monkeypatch, pr_lookup=no_pr)
+    run(runner, report_only(base), job_id="agent-a")
+    real = worktree._git
+
+    def broken(*args):
+        ran = real(*args)
+        if "for-each-ref" in args:
+            ran.returncode = 128
+        return ran
+
+    monkeypatch.setattr(worktree, "_git", broken)
+    with caplog.at_level("WARNING"):
+        assert worktree.cleanup(stale(env), lambda path, number: None) == []
+    assert (env / "wt" / "agent-a").exists() and len(kept_warnings(caplog)) == 1
+
+
+def test_cleanup_of_a_normal_job_does_not_look_at_head(env, monkeypatch):
+    runner, _repo, base = make_runner(env, monkeypatch, pr_lookup=no_pr)
+    run(runner, brief_bytes(base), job_id="agent-a")  # failed: not_delivered
+    detached_commit(env / "wt" / "agent-a")
+    assert worktree.cleanup(stale(env), lambda path, number: None) == ["agent-a"]

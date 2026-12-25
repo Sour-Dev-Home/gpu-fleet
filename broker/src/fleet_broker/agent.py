@@ -904,6 +904,13 @@ def watch(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
 def _print_outcome(job_id: str, doc: dict) -> int:
     outcome = doc.get("outcome")
     print(f"{job_id}: outcome: {outcome if outcome in _OUTCOMES else 'unknown'}", flush=True)
+    state = doc.get("pr_state")  # ADR 0148: a report-only job's, which should have no PR
+    if state == "unknown":
+        print("pr: unknown (gh could not say whether one exists)", flush=True)
+    elif state == "found":
+        pr = doc.get("pr")
+        number = pr.get("number") if isinstance(pr, dict) else None
+        print(f"pr: found (#{number if type(number) is int else '?'})", flush=True)
     if outcome == "needs_decision":
         d = doc.get("decision") if isinstance(doc.get("decision"), dict) else {}
         print(f"question: {_clean(d.get('question'), 1000) or '-'}")

@@ -483,7 +483,8 @@ def _settle_checks(
 def _handback(job: Job, brief: Brief, profile: Profile, doc: dict, path: Path, session: str, pr: dict | None,
               stamp: dict | None, worker: str, waited_seconds: float, outcome: str, reason: str | None,
               decision: dict | None = None, pushed: bool = False, timing: dict | None = None,
-              stop_tried: bool = False, pr_stopped: bool | None = None) -> bytes:  # fmt: skip
+              stop_tried: bool = False, pr_stopped: bool | None = None,
+              pr_state: str | None = None) -> bytes:  # fmt: skip
     """The job's result. outcome "done", "needs_decision" (ADR 0129: the `decision` and whether the work was pushed
     are added, the reason is null), or "failed" with a reason code, a `[a-z_]` code and never text: a
     FAIL_REASONS name, or setup / not_delivered / check_failed (ADR 0119), or no_report / unexpected_pr /
@@ -529,6 +530,11 @@ def _handback(job: Job, brief: Brief, profile: Profile, doc: dict, path: Path, s
         out["pushed"] = (
             pushed  # ADR 0142: whether the branch's commits reached origin at the time limit
         )
+    if pr_state is not None:
+        # ADR 0148, report-only jobs only: "none" (gh confirmed it), "found" or "unknown", over every attempt's branch
+        out["pr_state"] = pr_state
+        if outcome == "failed" and decision is not None:
+            out["decision"] = decision  # it asked, but has a PR: the question is not lost
     if stop_tried:
         # ADR 0140: the worker tried to stop the job's PR (a seed, or a seed check that could not run). true: gh says
         # no PR of the branch is open, merged or set to auto-merge; false: one still is; null: gh could not tell, so
@@ -696,9 +702,12 @@ def make_agent(
             base = entry.get("base")  # a follow-up brief names none: the first attempt recorded it
             # ADR 0148: from the record, never the submitter; an entry without it is a normal job
             report_only = entry.get("report_only") is True
+            # the first job of the chain: its branch names are where a report-only job's PRs are looked for
+            origin = entry.get("origin") or brief.follow_up_of
             fresh = False
         else:
             report_only = brief.report_only
+            origin = job.job_id
             base = brief.base_commit
             if base == AFTER_BASE:
                 # ADR 0130: the predecessors' PRs must be merged: origin/main then, else the lease goes back
@@ -721,7 +730,33 @@ def make_agent(
         # an attempt of its own: a rerun or a follow-up never merges into an older record (its PR, its outcome)
         attempt = registry.add(job.job_id, path=str(path), branch=branch, session_id=session, profile=profile.name,
                                model=job.model, repo=str(profile.repo), follow_up_of=brief.follow_up_of, base=base,
-                               **({"report_only": True} if report_only else {}))  # fmt: skip
+                               **({"report_only": True, "origin": origin} if report_only else {}))  # fmt: skip
+
+        def open_pr() -> tuple[bool | None, dict | None]:
+            """Whether the job has a PR (any state): True, False (confirmed none) or None (gh cannot say), and the PR
+            when there is one. A normal job's is the attempt's branch's. A report-only job's is that of any branch of
+            the first job (ADR 0148): an earlier attempt may have opened one before it crashed or hit the usage limit.
+            `gh pr view` answers None for "no PR" and for a gh failure alike, so an empty answer is confirmed by the
+            job's PR list, which tells the two apart. A follow-up's own job id never names the list, as the branch is
+            the first job's. Shared by the two pushes of the worker that must not land on a PR with auto-merge on, a
+            decision stop (ADR 0129) and a time limit (ADR 0142), and by the hand-back of a report-only job."""
+            found = pr_lookup(path, branch)
+            if found is not None:
+                return True, found
+            listed = branch.removeprefix("agent/") if branch else job.job_id
+            rows = pr_list(profile.repo, origin if report_only else listed)
+            if report_only:
+                # an open one first: it is the one that can still merge
+                mine = sorted(after.of_job(rows or [], origin), key=lambda r: r["state"] != "OPEN")
+            else:
+                mine = [r for r in rows or [] if r["head"] == branch]
+            for r in mine:
+                # the list has no url and no auto-merge flag: an open PR counts as having it on
+                return True, {"number": r["number"], "url": "", "auto_merge": r["state"] == "OPEN"}  # fmt: skip
+            return (None if rows is None else False), None
+
+        def pr_state_of(has_pr: bool | None, pr: dict | None) -> str:
+            return "found" if pr else "unknown" if has_pr is None else "none"
 
         def abandon() -> None:
             """claude never ran in this attempt: forget it and, for a fresh worktree, remove it and its branch."""
@@ -758,6 +793,10 @@ def make_agent(
                     # the machine cannot do this job (a tool missing): claude never runs, and nothing of the agent's is
                     # kept. A hand-back, not a /fail: the brief is fine and a rerun elsewhere is the caller's call.
                     seen_doc = {"result": problem}
+                    pr, pr_state = None, None
+                    if report_only:  # a rerun's first attempt may have left one
+                        has_pr, pr = open_pr()
+                        pr_state = pr_state_of(has_pr, pr)
                     hand = _handback(
                         job,
                         brief,
@@ -765,13 +804,14 @@ def make_agent(
                         seen_doc,
                         path,
                         session,
-                        None,
+                        pr,
                         None,
                         name,
                         0.0,
                         "failed",
                         "setup",
                         timing=timing(),
+                        pr_state=pr_state,
                     )
                     abandon()
                     log.info(
@@ -814,11 +854,16 @@ def make_agent(
         )  # an agent-v1 job has no decision to give (ADR 0129)
 
         def finish(outcome: str, reason: str | None, *, delivery: bool = False, decision: dict | None = None,
-                   pushed: bool = False, pr: dict | None = None, stop: dict | None = None) -> bytes:  # fmt: skip
+                   pushed: bool = False, pr: dict | None = None, stop: dict | None = None,
+                   looked: tuple[bool | None, dict | None] | None = None) -> bytes:  # fmt: skip
             # a decision opens no PR; a PR the worker just closed (a seed, ADR 0140) is the one to record
-            has_pr = None
-            if delivery and report_only:
-                has_pr, pr = open_pr()  # "no PR" must be confirmed (ADR 0148)
+            has_pr, pr_state = None, None
+            if report_only:
+                # ADR 0148: every ending says what gh says about every attempt's branch; "no PR" must be confirmed.
+                # `looked` is the answer a decision stop already got.
+                has_pr, found = looked or open_pr()
+                pr = pr or found
+                pr_state = pr_state_of(has_pr, pr)
             else:
                 pr = pr or (None if decision else pr_lookup(path, branch))
             if (
@@ -858,7 +903,7 @@ def make_agent(
                                                                               overhead, job.job_id,
                                                                               wall_started)},
                              stop_tried=stop is not None,
-                             pr_stopped=stop.get("stopped") if stop else None)  # fmt: skip
+                             pr_stopped=stop.get("stopped") if stop else None, pr_state=pr_state)  # fmt: skip
 
         def stop_and_fail(reason: str, detail: str, message: str) -> bytes:
             """Stop the branch's PR, then end the job as a failed hand-back. The stop never raises, and its answer
@@ -882,25 +927,6 @@ def make_agent(
                 pr = {"number": stop["number"], "url": stop.get("url") or "",
                       "auto_merge": stop.get("auto_merge") is not False}  # fmt: skip
             return finish("failed", reason, pr=pr, stop=stop)
-
-        def open_pr() -> tuple[bool | None, dict | None]:
-            """Whether the job's branch has a PR (any state): True, False (confirmed none) or None (gh cannot say),
-            and the PR when there is one.
-            `gh pr view` answers None for "no PR" and for a gh failure alike, so an empty answer is confirmed by the
-            job's PR list, which tells the two apart. The list is by the attempt's branch: a follow-up's own job id
-            never names it, as the branch is the first job's. Shared by the two pushes of the worker that must not
-            land on a PR with auto-merge on, a decision stop (ADR 0129) and a time limit (ADR 0142), and by the
-            outcome of a report-only job (ADR 0148)."""
-            found = pr_lookup(path, branch)
-            if found is not None:
-                return True, found
-            listed = branch.removeprefix("agent/") if branch else job.job_id
-            rows = pr_list(profile.repo, listed)
-            for r in rows or []:
-                if r["head"] == branch:
-                    # the list has no url and no auto-merge flag: an open PR counts as having it on
-                    return True, {"number": r["number"], "url": "", "auto_merge": r["state"] == "OPEN"}  # fmt: skip
-            return (None if rows is None else False), None
 
         def seed_hand_back(also: str | None = None) -> bytes | None:
             """ADR 0140: a seed (a private, git-ignored input) in any commit of the job ends it as a failed hand-back
@@ -994,9 +1020,14 @@ def make_agent(
                 decision = parse_decision(seen["doc"]["structured_output"]["decision"])
                 if decision is None:
                     return finish("failed", "bad_output")
-                state = open_pr()[0]  # see there: True, False, or None when gh cannot say
+                looked = open_pr()
+                state = looked[0]  # see there: True, False, or None when gh cannot say
+                if state is True and report_only:
+                    # ADR 0148: it should have no PR, so this is unexpected_pr, whatever it asked. The question goes
+                    # back with it, and the hand-back checks do not resume a session that stopped to ask
+                    return finish("failed", "unexpected_pr", decision=decision, looked=looked)
                 if state is True:
-                    # a PR is open: the agent is delivering, so the stop is dropped and the normal path decides
+                    # a PR exists: the agent is delivering, so the stop is dropped and the normal path decides
                     log.warning(
                         "agent decision ignored: the job already has a PR",
                         extra={"job_id": job.job_id},
@@ -1004,7 +1035,8 @@ def make_agent(
                     decision = None
                 elif state is None:
                     # Fail closed: a PR with auto-merge on may exist, and a WIP commit pushed onto its branch could
-                    # merge half-done work. The question still reaches the maintainer; the work stays in the worktree.
+                    # merge half-done work (a report-only job is pushed nothing anyway; its hand-back says
+                    # pr_state "unknown"). The question still reaches the maintainer; the work stays in the worktree.
                     log.warning(
                         "agent decision: could not check for a PR, so the work is not pushed",
                         extra={"job_id": job.job_id},
@@ -1023,7 +1055,9 @@ def make_agent(
                             "agent work could not be pushed for a decision",
                             extra={"job_id": job.job_id},
                         )
-                return finish("needs_decision", None, decision=decision, pushed=pushed)
+                return finish(
+                    "needs_decision", None, decision=decision, pushed=pushed, looked=looked
+                )
             try:
                 keepalive()
                 _settle_checks(

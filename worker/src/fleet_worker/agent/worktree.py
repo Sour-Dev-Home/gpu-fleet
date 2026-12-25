@@ -308,6 +308,12 @@ def _removable(
     return now - max(created) >= STALE_SECONDS
 
 
+def _head_on_a_branch(path: str) -> bool:
+    """Whether a local or remote-tracking branch contains the worktree's HEAD. False too when git cannot say."""
+    r = _git("-C", path, "for-each-ref", "--count=1", "--contains", "HEAD", "refs/heads", "refs/remotes")  # fmt: skip
+    return r.returncode == 0 and bool(r.stdout.strip())
+
+
 def cleanup(registry: "Registry", pr_state: Callable[[Path, int], str | None]) -> list[str]:
     """Remove the worktrees `_removable` names; branches stay. A job and its follow-ups share a worktree and go
     together; each attempt of a rerun has its own. Runs outside a job, so one worktree's failure (a git timeout, gh
@@ -320,9 +326,19 @@ def cleanup(registry: "Registry", pr_state: Callable[[Path, int], str | None]) -
     dropped: list[tuple[str, str]] = []
     for path, members in groups.items():
         try:
-            if _removable([a for _, a in members], pr_state, path, now) and remove(
-                Path(members[0][1]["repo"]), Path(path)
+            if not _removable([a for _, a in members], pr_state, path, now):
+                continue
+            # ADR 0148: nothing of a report-only job is pushed, so commits on a detached HEAD exist only here
+            if any(a.get("report_only") is True for _, a in members) and not _head_on_a_branch(
+                path
             ):
+                log.warning(
+                    "agent worktree of job %s kept: its HEAD is not on any branch, or git cannot say",
+                    members[0][0],
+                    extra={"job_id": members[0][0]},
+                )
+                continue
+            if remove(Path(members[0][1]["repo"]), Path(path)):
                 dropped += [(job_id, a["attempt"]) for job_id, a in members]
         except Exception as ex:  # noqa: BLE001 - one stuck worktree must not stop the worker or the others
             log.warning(

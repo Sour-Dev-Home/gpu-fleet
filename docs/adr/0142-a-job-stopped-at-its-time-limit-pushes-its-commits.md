@@ -4,6 +4,8 @@
 **Date:** 2026-12-21
 **Amends:** [0129](0129-an-agent-job-can-stop-for-a-decision-and-reports-progress.md)
 
+**Amended by** [0148](0148-a-job-can-be-report-only.md) (2026-12-25): a report-only job's commits are not pushed at the time limit.
+
 ## Context
 A job that stops for a decision gets its work committed and pushed to its branch, without a PR (ADR 0129,
 `worktree.save_and_push`). A job that reaches its time limit ends as a failed hand-back with reason `timeout`

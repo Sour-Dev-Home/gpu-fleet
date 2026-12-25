@@ -797,6 +797,26 @@ def test_watch_exits_with_the_outcome_and_needs_no_broker_token(
         assert "Use cheap or exact?" not in out
 
 
+@pytest.mark.parametrize(
+    "extra, line",
+    [
+        ({"pr_state": "unknown", "pr": None}, "pr: unknown (gh could not say whether one exists)"),
+        ({"pr_state": "found", "pr": {"number": 9, "url": ""}}, "pr: found (#9)"),
+        ({"pr_state": "none", "pr": None}, None),
+        ({"pr": {"number": 9, "url": ""}}, None),  # a normal job's hand-back has no pr_state
+    ],
+)
+def test_watch_says_when_a_report_only_job_has_or_may_have_a_pr(tmp_path, env, capsys, extra, line):
+    handback(
+        tmp_path,
+        "agent-1",
+        {"job_id": "agent-1", "outcome": "failed", "reason": "timeout", **extra},
+    )
+    assert agent.main(["watch", "agent-1"], env) == 4  # ADR 0148
+    out = capsys.readouterr().out
+    assert [ln for ln in out.splitlines() if ln.startswith("pr:")] == ([line] if line else [])
+
+
 def test_watch_without_progress_or_hand_back_says_so_and_keeps_waiting(tmp_path, env, capsys):
     steps = iter([lambda: None, lambda: handback(tmp_path, "agent-1", {"outcome": "done"})])
     assert agent.main(["watch", "agent-1"], env, sleep=lambda s: next(steps)()) == 0
