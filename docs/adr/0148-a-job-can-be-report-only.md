@@ -1,6 +1,6 @@
 # 0148. An agent job can be report-only
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-25)
 **Date:** 2026-12-25
 **Amends:** [0119](0119-a-job-is-done-only-when-it-delivered-and-a-preflight-checks-the-machine.md) (the outcome rule), [0129](0129-an-agent-job-can-stop-for-a-decision-and-reports-progress.md) (the push at a decision stop) and [0142](0142-a-job-stopped-at-its-time-limit-pushes-its-commits.md) (the push at a time limit), for a job submitted as report-only
 
