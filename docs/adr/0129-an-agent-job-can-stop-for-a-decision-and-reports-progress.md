@@ -5,6 +5,8 @@
 **Amends:** [0117](0117-claude-agent-briefs-run-as-fleet-jobs.md), [0119](0119-a-job-is-done-only-when-it-delivered-and-a-preflight-checks-the-machine.md)
 (the ways a job ends, and what the desktop sees while it runs)
 
+**Amended by** [0148](0148-a-job-can-be-report-only.md) (2026-12-25): a report-only job's decision stop commits and pushes nothing.
+
 ## Context
 An agent job runs headless in auto mode on the laptop. While it runs, the desktop sees only the broker state (queued,
 leased, done). Afterwards it sees the hand-back: done (a PR and a passed check, ADR 0119), or failed with a reason

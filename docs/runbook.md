@@ -1413,7 +1413,8 @@ hand-back.
    Update every worker before anything posts `agent-v3` jobs (the relay, `fleet-agent`): the broker hands a worker only
    jobs whose prompt version it lists, so a worker without `agent-v3` never claims them and they wait queued.
    While a job runs it copies a progress report to the desktop every 5 minutes (below). At start it removes the worktrees whose PR is merged or closed,
-   and those of attempts that failed (or never handed back) without a PR more than 7 days ago; branches stay.
+   and those of attempts that failed (or never handed back) without a PR more than 7 days ago, `done` report-only ones
+   included (ADR 0148); branches stay.
 
 ### Submitting from the desktop
 
@@ -1430,6 +1431,20 @@ Both need `FLEET_BROKER_URL` and `FLEET_ADMIN_TOKEN` (`./scripts/with-secrets.ps
 `%LOCALAPPDATA%\fleet\agent\outbox`, hand-backs arrive in `...\inbox` (override with `FLEET_AGENT_OUTBOX`,
 `FLEET_AGENT_INBOX`; on the laptop, `FLEET_AGENT_REMOTE_OUTBOX` / `_INBOX` name the same folders relative to the
 desktop user's home).
+
+**Report-only jobs (ADR 0148).** For a job that measures or researches and should open no PR, add `--report-only` to
+`submit`. The agent is told to deliver a report and push nothing. It is `done` only with a non-blank report, a passed
+check (here: everything the brief asked for was done) and no PR for any branch of the first job (`agent/<id>` and a
+rerun's `agent/<id>-N`). Its hand-back also has `pr_state`: `none` (`gh` confirmed it), `found` or `unknown`, on every
+ending, so a time limit or an error does not hide a PR; `watch` prints a line for the last two. The worker pushes nothing for it, not
+at a decision stop and not at the time limit (`pushed: false`). Follow-ups stay report-only. The profile's
+`handback_checks` run as for any job. A job `--after` it with `--base after` is blocked (it has no PR); give a 40-hex
+`--base` instead. Its worktree goes 7 days after its newest attempt, at a worker start: the branch stays, uncommitted
+files do not, so ask for what matters in the report. It is kept while its `HEAD` is on no branch (commits on a detached
+`HEAD` exist nowhere else) or `git` cannot say; the worker then logs a warning with the job id at each start.
+
+**Rollout order:** update and restart the laptop's worker first, then restart the relay (and use `--report-only`). A
+worker without this change ignores the flag: the agent is told to open a PR, and no PR reads `not_delivered`.
 
 `fleet-agent list [--limit N] [--offline] [--json]` shows the outbox's jobs, newest first (default 20): time, id,
 profile, base, broker state (`?` if the broker is unreachable; `blocked by <id>` for a queued job whose predecessor is
@@ -1507,11 +1522,12 @@ name gets `rejected-<8 hex>.result.json`. Two kinds, and any other key or type i
 ```json
 {"kind": "submit", "brief": "<text>", "base": "<40 hex>", "profile": "metaphor",
  "requires": ["ghidra"], "serial_group": "geometry", "model": "claude-sonnet",
- "after": ["agent-<20 hex>"]}
+ "after": ["agent-<20 hex>"], "report_only": true}
 {"kind": "follow_up", "job_id": "agent-...", "message": "<text>"}
 ```
 
-(`requires`, `serial_group`, `model` and `after` are optional. `after` is a list of 1-10 different job ids of the form
+(`requires`, `serial_group`, `model`, `after` and `report_only` are optional. `report_only` is `true` or `false` and
+nothing else (ADR 0148); a follow-up takes it from the first job, so a follow-up request has no such key. `after` is a list of 1-10 different job ids of the form
 `agent-<20 hex>` that this relay submitted in this run (like a follow-up; after a relay restart, chain with
 `fleet-agent submit --after` by hand), and `"base": "after"` is accepted instead of 40 hex only when `after` is given,
 ADR 0130; a chain is posted by writing the second request with the first's job id once its result file shows it. A bad
@@ -1558,14 +1574,17 @@ in the inbox beside the hand-backs (`list` and `watch` ignore one once the hand-
 
 **A job that needs a decision.** An agent that meets something outside its brief's bounds (or options that differ in
 cost, data class, scope or a hard-to-undo step) stops with a `decision`: the hand-back has `outcome: needs_decision`,
-`reason: null`, `decision` (`question`, `options` of 1 to 6, `recommendation`, `context`) and `pushed`. The worker has
+`reason: null`, `decision` (`question`, `options` of 1 to 6, `recommendation`, `context`) and `pushed`. For a
+report-only job (ADR 0148) the worker commits and pushes nothing: `pushed` is always `false`, the work stays in the
+worktree, and `pr_state` says `none` or `unknown`. One that has a PR is `failed: unexpected_pr` instead, with the
+`decision` still in the hand-back. For any other job the worker has
 committed what was uncommitted (`chore(agent): work so far, stopped for a decision`) and pushed the job's branch, with
 no PR, no check and no resume loop. The profile's git hooks (private-info, secret and key scans) run on that commit;
 a hook that edits files and fails it gets one retry. The job is `done` at the broker and is not rerun. Answer it with
 `fleet-agent follow-up <id> "Go with option 2, because ..."`: that resumes the same session in the same worktree, which
 the worker keeps 7 days like a failed attempt's. `pushed: true` means the work is committed and on the remote branch.
 `pushed: false` means nothing was pushed (a hook refused the commit, or there is no network or remote): the work is
-still in the laptop's worktree and the follow-up resumes there. If the job already has a PR, a `decision` is ignored
+still in the laptop's worktree and the follow-up resumes there. If such a job already has a PR, a `decision` is ignored
 (the normal path runs, and the worker logs `agent decision ignored`); a `decision` while the hand-back checks are being
 resumed is `failed: bad_output`. An `agent-v1` job (queued before the upgrade) gets the old preamble and its `decision`,
 if any, is ignored. An `agent-v2` job gets ADR 0129's preamble ("adapt"); `agent-v3` (ADR 0141) says a denied call
@@ -1573,7 +1592,8 @@ is not to be reached another way. A job that hits its time limit is still `faile
 hand-back now has `pushed`: `true` when the branch's existing commits were pushed (no PR; uncommitted edits stay in the
 worktree, uncommitted), `false` when there was nothing to push (no commit past the base), the push failed, or the
 branch has a PR (any state) or gh could not say (half-done commits must not land on a PR with auto-merge on), so the
-commits are only on the laptop and a follow-up resumes them. The branch is resolved once to a commit, and that commit is
+commits are only on the laptop and a follow-up resumes them. A report-only job (ADR 0148) is never pushed at the time
+limit, so its `pushed` is always `false`, whatever `gh` says. The branch is resolved once to a commit, and that commit is
 scanned for seeds and pushed. A branch with a seed file is not pushed and ends as `bad_input`; one whose seed check cannot run is
 not pushed either and ends with the check's own reason (`model_error` when git failed). Neither has `pushed`. A
 follow-up of an `agent-v3` job carries the same sentence as the preamble. A malformed `decision` (wrong type, over a
@@ -1615,10 +1635,13 @@ changed. A job already running keeps the version it started with.
 | Symptom | What to do |
 |---|---|
 | `wait` exits 4: `job <id> failed: setup` | A profile `preflight` command failed on the laptop (the report names it and its exit code); claude never ran and no worktree was kept. Fix the machine (install the tool), then submit again. |
-| `wait` exits 4: `job <id> failed: not_delivered` or `check_failed` | The agent ended with no PR (`not_delivered`), or opened one whose check did not pass (`check_failed`). Read the report; send a `follow-up` or resume by hand as below. |
+| `wait` exits 4: `job <id> failed: not_delivered` or `check_failed` | The agent ended with no PR (`not_delivered`), or opened one whose check did not pass (`check_failed`). Read the report; send a `follow-up` or resume by hand as below. A job that was meant to open no PR: submit it with `--report-only`. |
+| `wait` exits 4: `job <id> failed: no_report` | A report-only job (ADR 0148) ended with a blank report. Send a `follow-up` asking for it: the session and worktree are kept. |
+| `wait` exits 4: `job <id> failed: unexpected_pr` | A report-only job has a PR (open, merged or closed) on one of its branches, from this attempt or an earlier one. The hand-back carries its number. A follow-up cannot recover it: closed and merged PRs count too. Close the PR if it is unwanted (auto-merge off), read the report, and submit a new job. |
+| `wait` exits 4: `job <id> failed: pr_unknown` | `gh` on the laptop could not say whether a report-only job's branch has a PR (offline, not logged in). The report is there. Check `gh auth status` on the laptop and look for a PR of `agent/<id>` and of every `agent/<id>-N` (for a follow-up, `<id>` is the first job's); a `follow-up` checks again. |
 | `wait` exits 4: `job <id> failed: bad_output` | The agent ran, but the hand-back check still failed after two resumes. The job is done at the broker (not rerun); the hand-back carries the PR if one was opened and the session id. Send the fix with `fleet-agent follow-up <id> "..."`, or resume by hand on the laptop with `claude --resume <session id>` in its worktree (`<worktrees>\registry.json` lists each attempt). |
 | `wait` exits 4: `failed: timeout` or `failed: model_error` | The time limit, or claude exited with an error, after the agent had started. As above: a follow-up resumes the same session in the same worktree. A failed attempt without a PR keeps its worktree 7 days, then the worker removes it at start (the branch stays). |
-| `wait` or `watch` exits 5: `needs a decision` | Not a failure: the agent asked. Read `decision` in the hand-back (`watch` prints it), answer with `fleet-agent follow-up <id> "..."`. The branch is pushed without a PR. |
+| `wait` or `watch` exits 5: `needs a decision` | Not a failure: the agent asked. Read `decision` in the hand-back (`watch` prints it), answer with `fleet-agent follow-up <id> "..."`. The branch is pushed without a PR, except for a report-only job, where nothing is pushed; `pushed` says which happened. |
 | `wait` says the job is `dead` (or `cancelled`) | `wait` shows no reason: read it with `fleet-progress agent` (every agent job is in batch `agent`; the viewer token needs `derived` in its clearance), which lists dead jobs with their reason codes. The cases below. |
 | `dead` with `model_error` | Most likely the usage limit (the detail `usage limit` is also in the worker's log), or claude could not start on the laptop. A job waits at the limit with its lease held and resumes its session; it fails only after `usage_max_wait_minutes` (6 h) of waiting, and the broker retries it up to 3 attempts, each in a new worktree (the old one is kept, recorded as its own attempt). After the window resets: `fleet-enqueue --requeue <id>`. |
 | `dead` with `bad_input` | The brief did not match its hash, names a profile or base commit the laptop lacks, or a local build failed: the build's log is `<builds folder>\<name>.log` on the laptop. A build failure removes the fresh worktree and branch (nothing ran in them). A `derived` token is retried up to 3 times first (Q161). |

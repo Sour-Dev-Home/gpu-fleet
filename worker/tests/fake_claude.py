@@ -163,7 +163,7 @@ print(json.dumps({
     "structured_output": {
         "check": {"passed": mode != "check-failed", "summary": "all green" if mode != "check-failed" else "3 failed"},
         "denied_calls": ["Bash: start the game (denied)"] if denied else [],
-        "report": "did the work",
+        "report": os.environ.get("FAKE_CLAUDE_REPORT", "did the work"),
     },
     "permission_denials": [{"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {}}] if denied else [],
 }))  # fmt: skip

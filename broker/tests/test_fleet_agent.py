@@ -75,6 +75,21 @@ def test_submit_writes_the_brief_by_its_hash_and_queues_a_tailnet_job(
     assert capsys.readouterr().out.strip() == job["job_id"]
 
 
+def test_submit_report_only_marks_the_brief_and_nothing_else(tmp_path, env, posted):
+    argv = ["submit", brief_file(tmp_path), "--profile", "metaphor", "--base", BASE]
+    assert agent.main(argv, env) == 0
+    assert agent.main([*argv, "--report-only"], env) == 0  # ADR 0148
+    normal, report = (
+        json.loads((tmp_path / "out" / f"{job['input_sha256']}.json").read_bytes())
+        for job in posted
+    )
+    assert report["report_only"] is True and "report_only" not in normal
+    assert set(report) - set(normal) == {
+        "report_only"
+    }  # a normal brief has the same keys as before
+    assert set(posted[0]) == set(posted[1])  # the job at the broker says nothing new
+
+
 def test_two_submits_of_one_brief_are_two_jobs(tmp_path, env, posted):
     for _ in range(2):
         assert (
@@ -780,6 +795,26 @@ def test_watch_exits_with_the_outcome_and_needs_no_broker_token(
         assert "recommendation: exact" in out
     else:
         assert "Use cheap or exact?" not in out
+
+
+@pytest.mark.parametrize(
+    "extra, line",
+    [
+        ({"pr_state": "unknown", "pr": None}, "pr: unknown (gh could not say whether one exists)"),
+        ({"pr_state": "found", "pr": {"number": 9, "url": ""}}, "pr: found (#9)"),
+        ({"pr_state": "none", "pr": None}, None),
+        ({"pr": {"number": 9, "url": ""}}, None),  # a normal job's hand-back has no pr_state
+    ],
+)
+def test_watch_says_when_a_report_only_job_has_or_may_have_a_pr(tmp_path, env, capsys, extra, line):
+    handback(
+        tmp_path,
+        "agent-1",
+        {"job_id": "agent-1", "outcome": "failed", "reason": "timeout", **extra},
+    )
+    assert agent.main(["watch", "agent-1"], env) == 4  # ADR 0148
+    out = capsys.readouterr().out
+    assert [ln for ln in out.splitlines() if ln.startswith("pr:")] == ([line] if line else [])
 
 
 def test_watch_without_progress_or_hand_back_says_so_and_keeps_waiting(tmp_path, env, capsys):

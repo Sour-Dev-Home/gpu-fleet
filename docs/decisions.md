@@ -768,6 +768,12 @@ come from the [learning log](learning-log.md) (2026-12-19 and 2026-12-20) and th
   Give up: a job that rightly ends without a PR reads as failed, and a setup fault is not retried elsewhere by itself.
   Rejected: `done` on the hand-back stamp alone, a broker retry on another worker.
   [0119](adr/0119-a-job-is-done-only-when-it-delivered-and-a-preflight-checks-the-machine.md)
+- **What about a job that should open no PR?** Proposed, not Accepted: the submitter marks it report-only. It is `done`
+  with a report, a passed check and a confirmed "no PR", the worker pushes nothing for it, and its follow-ups stay
+  report-only. A measuring job ran 72 minutes, returned its report and read `not_delivered`. Give up: a forgotten flag
+  still reads as failed, and its worktree goes after 7 days with any uncommitted files. Rejected: the agent deciding
+  that no PR was needed (a job that delivered nothing could excuse itself), and leaving it as is.
+  [0148](adr/0148-a-job-can-be-report-only.md)
 - **When does the preflight run?** Chosen: also once at worker start and after a profile reload, in the profile's
   repo, as warnings only. A stale PATH then shows in the start-up log within seconds, not when the first job arrives
   hours later. Give up: a broken profile does not stop the worker, the start-up run uses the checkout rather than a

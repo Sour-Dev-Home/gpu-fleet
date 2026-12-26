@@ -2436,3 +2436,16 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   data ("is it still what you saw?"), not about the routes.
 - **Third review:** 9 findings, none in the comparison itself. They were around it: what the record belongs to (the
   draft too), a save landing between read and write, what an Undo brings back, the backup, and what the page says.
+
+## 2026-12-25: a job that was right to open no PR (ADR 0148)
+
+- **Failed:** a measuring job ran 4297.6 s on the laptop, returned a full report and read `failed: not_delivered`.
+  ADR 0119 had listed this gap when the rule was written.
+- **Built:** `--report-only` on submit. The submitter says what delivery means; the agent does not get to.
+- **The trap:** "done with no PR" met a cleanup rule that keeps a `done` worktree without a PR for a person. Every
+  report-only job would have left a worktree for ever. A new ending of a job needs a look at everything that reads the
+  outcome.
+- **Concept: three answers, not two.** "There is no PR" and "I could not ask" are different, and only the first may
+  count as success (`pr_unknown` otherwise). It is the same rule as a health check: a timeout is not a pass.
+- **Review catch:** "no PR" was asked about the running attempt's branch only, so a rerun could read `done` while the
+  first attempt's PR was open. A retried job's side effects belong to the job, not to the attempt.

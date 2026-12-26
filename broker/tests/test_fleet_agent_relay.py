@@ -104,6 +104,32 @@ def test_a_profile_outside_the_allowlist_is_refused_without_a_post(tmp_path, env
     assert not (tmp_path / "out").exists()
 
 
+@pytest.mark.parametrize("value", [True, False])
+def test_a_submit_request_may_say_report_only(tmp_path, env, posted, value):
+    request(tmp_path, "a", submit_doc(report_only=value))  # ADR 0148
+    relay(env)
+    doc = json.loads((tmp_path / "out" / f"{posted[0]['input_sha256']}.json").read_bytes())
+    assert doc.get("report_only", False) is value
+    assert ("report_only" in doc) is value  # false is a normal brief, with the same keys as before
+    assert "report_only" not in posted[0]
+
+
+@pytest.mark.parametrize("value", ["true", 1, 0, None, []])
+def test_report_only_in_a_request_is_a_strict_boolean(tmp_path, env, posted, value):
+    request(tmp_path, "a", submit_doc(report_only=value))
+    relay(env)
+    assert posted == [] and not (tmp_path / "out").exists()
+    assert result(tmp_path, "a")["error"] == "report_only is true or false"
+
+
+def test_a_follow_up_request_cannot_say_report_only(tmp_path, env, posted):
+    request(tmp_path, "a", {"kind": "follow_up", "job_id": "agent-x", "message": "m",
+                            "report_only": True})  # fmt: skip
+    relay(env)
+    assert posted == []
+    assert result(tmp_path, "a")["error"] == "a follow_up request takes only: job_id, kind, message"
+
+
 def test_the_same_checks_as_submit_apply(tmp_path, env, posted):
     request(tmp_path, "base", submit_doc(base="abc"))
     request(tmp_path, "empty", submit_doc(brief="  \n"))

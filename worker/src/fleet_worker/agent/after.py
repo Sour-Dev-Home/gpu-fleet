@@ -18,10 +18,15 @@ from . import worktree
 from .github import gh_agent_prs
 
 
+def of_job(prs: Sequence[dict], job_id: str) -> list[dict]:
+    """The PRs of one job's own branches, agent/<id> and a rerun's agent/<id>-N: not those of a longer id."""
+    branch = re.compile(rf"agent/{re.escape(job_id)}(-[0-9]+)?")
+    return [p for p in prs if branch.fullmatch(p["head"])]
+
+
 def verdict(prs: Sequence[dict], job_id: str) -> str:
     """`merged`, `open` or `blocked` for one predecessor, from the repo's PR list (gh_agent_prs)."""
-    branch = re.compile(rf"agent/{re.escape(job_id)}(-[0-9]+)?")
-    mine = [p for p in prs if branch.fullmatch(p["head"])]
+    mine = of_job(prs, job_id)
     if any(p["state"] == "MERGED" for p in mine):
         return "merged"
     if any(p["state"] == "OPEN" for p in mine):
