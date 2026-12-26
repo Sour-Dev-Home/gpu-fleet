@@ -2,6 +2,9 @@
 worktree from cleanup or inherits its PR; cleanup goes by PR, and by age for a failed attempt without one."""
 
 import json
+import os
+import sys
+import threading
 
 import pytest
 from agent_fixtures import GIT_ENV, git, make_repo
@@ -75,6 +78,62 @@ def test_an_old_registry_is_migrated_on_read(tmp_path):
     assert doc["schema"] == worktree.REGISTRY_SCHEMA and set(doc["jobs"]) == {"agent-a", "agent-b"}
     reg.update("agent-a", a["attempt"], outcome="done")  # its id is stable across reads
     assert worktree.Registry(path).attempts("agent-a")[0]["outcome"] == "done"
+
+
+def refuse_renames(monkeypatch, times, error=PermissionError):
+    """The next `times` renames fail, as on Windows while a scanner or the indexer has the file open."""
+    real, calls, naps = os.replace, [], []
+
+    def replace(src, dst):
+        calls.append(1)
+        if len(calls) <= times:
+            raise error("held")
+        real(src, dst)
+
+    monkeypatch.setattr(worktree.os, "replace", replace)
+    monkeypatch.setattr(worktree.time, "sleep", naps.append)
+    return calls, naps
+
+
+def test_a_registry_save_outlasts_a_short_hold_on_the_file(tmp_path, monkeypatch):
+    reg = worktree.Registry(tmp_path / "registry.json")
+    reg.add("agent-a", path="/srv/a", session_id="s1")
+    calls, naps = refuse_renames(monkeypatch, 4)
+    reg.add("agent-a", path="/srv/a-2", session_id="s2")
+    assert [x["session_id"] for x in reg.attempts("agent-a")] == ["s1", "s2"]
+    # Long enough to help, and short: every other job waits for the registry meanwhile.
+    assert len(calls) == 5 and 0.5 <= sum(naps) <= 1.5
+
+
+def test_a_hold_that_stays_is_an_error_and_keeps_the_old_registry(tmp_path, monkeypatch):
+    reg = worktree.Registry(tmp_path / "registry.json")
+    reg.add("agent-a", path="/srv/a", session_id="s1")
+    calls, _ = refuse_renames(monkeypatch, 99)
+    with pytest.raises(PermissionError):
+        reg.add("agent-a", path="/srv/a-2", session_id="s2")
+    assert len(calls) == 5
+    assert [x["session_id"] for x in reg.attempts("agent-a")] == ["s1"]
+
+
+def test_another_save_error_is_not_retried(tmp_path, monkeypatch):
+    calls, naps = refuse_renames(monkeypatch, 99, error=FileNotFoundError)
+    with pytest.raises(FileNotFoundError):
+        worktree.Registry(tmp_path / "registry.json").add("agent-a", path="/srv/a")
+    assert len(calls) == 1 and not naps
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses to replace an open file")
+def test_a_registry_open_in_another_program_is_still_saved(tmp_path):
+    reg = worktree.Registry(tmp_path / "registry.json")
+    reg.add("agent-a", path="/srv/a", session_id="s1")
+    held = reg.path.open(encoding="utf-8")
+    release = threading.Timer(0.2, held.close)
+    release.start()
+    try:
+        reg.add("agent-a", path="/srv/a-2", session_id="s2")
+    finally:
+        release.join()
+    assert len(reg.attempts("agent-a")) == 2
 
 
 def test_a_registry_that_is_not_an_object_is_refused(tmp_path):

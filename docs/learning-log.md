@@ -2449,3 +2449,14 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   count as success (`pr_unknown` otherwise). It is the same rule as a health check: a timeout is not a pass.
 - **Review catch:** "no PR" was asked about the running attempt's branch only, so a rerun could read `done` while the
   first attempt's PR was open. A retried job's side effects belong to the job, not to the attempt.
+
+## 2026-12-25: a test that failed once in 2371
+
+- **Failed:** one full check of ADR 0148 stopped on `PermissionError [WinError 5]` when the worker renamed its new job
+  registry over the old one. The same test then passed 5 times alone, and the whole suite passed on a second run.
+- **Not just the test:** the worker saves its real registry the same way, so a short hold there could fail a job. What
+  held the file that time was not found; a test that keeps the file open for 0.2 s fails the same way every time.
+- **Fixed:** the rename is tried 5 times over 1 s, as the review app already did. A hold that stays is still an error,
+  and the old registry is untouched.
+- **Concept: atomic is not the same as always allowed.** A rename swaps the file whole or not at all, on both systems.
+  Linux also allows it while another program reads the file; Windows usually refuses, so there it needs a retry.
