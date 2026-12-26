@@ -357,6 +357,22 @@ def cleanup(registry: "Registry", pr_state: Callable[[Path, int], str | None]) -
     return list(dict.fromkeys(job_id for job_id, _ in dropped))
 
 
+REPLACE_TRIES = 5
+
+
+def _replace(src: Path, dst: Path) -> None:
+    """os.replace, which Windows can refuse while another program has either file open. A few short tries (1 s in all)
+    outlast that; a hold that stays is still an error, and the old file is untouched (as fleet_review.files.replace)."""
+    for attempt in range(1, REPLACE_TRIES + 1):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == REPLACE_TRIES:
+                raise
+            time.sleep(0.1 * attempt)
+
+
 class Registry:
     """{"schema": 2, "jobs": {job id: [attempt, ...]}}, oldest attempt first. An attempt is a dict with its own id
     ("attempt") and the time it was recorded ("created"); fields are added to one attempt, never across attempts."""
@@ -395,7 +411,7 @@ class Registry:
         tmp.write_text(
             json.dumps({"schema": REGISTRY_SCHEMA, "jobs": jobs}, indent=2), encoding="utf-8"
         )
-        os.replace(tmp, self.path)
+        _replace(tmp, self.path)
 
     def attempts(self, job_id: str) -> list[dict]:
         with _REGISTRY_LOCK:
