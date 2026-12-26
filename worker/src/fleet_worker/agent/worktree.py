@@ -361,7 +361,7 @@ REPLACE_TRIES = 5
 
 
 def _replace(src: Path, dst: Path) -> None:
-    """os.replace, which Windows refuses while another program has either file open. A few short tries (1 s in all)
+    """os.replace, which Windows can refuse while another program has either file open. A few short tries (1 s in all)
     outlast that; a hold that stays is still an error, and the old file is untouched (as fleet_review.files.replace)."""
     for attempt in range(1, REPLACE_TRIES + 1):
         try:
