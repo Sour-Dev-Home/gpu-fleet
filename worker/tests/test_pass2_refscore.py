@@ -714,3 +714,63 @@ def test_spot_help_warns_that_it_prints_scene_text(capsys):
     except SystemExit:
         pass
     assert "never through an agent" in " ".join(capsys.readouterr().out.split())
+
+
+# ---- a chapter with no score run of its own (ADR 0149) ----
+def _scored_chapter(data, chapter, run_id="2026-12-21T010000Z", passed=True, **extra):
+    folder = data / chapter / "scores"
+    folder.mkdir(parents=True, exist_ok=True)
+    (data / chapter / "reference" / "v1").mkdir(parents=True, exist_ok=True)
+    doc = {"run": run_id, "passed": passed, "reference": "v1", "scenes": {},
+           "spot": [{"agree": True}], "writer": refscore.PROMPT, **extra}  # fmt: skip
+    (folder / f"{run_id}.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+def test_a_chapter_without_a_score_run_uses_the_scored_chapters(tmp_path):
+    _scored_chapter(tmp_path, "ch1")
+    assert refscore.gate(tmp_path, "ch2") == (True, "passed (scored on ch1)")
+
+
+def test_a_chapters_own_score_run_wins_over_another_chapters(tmp_path):
+    _scored_chapter(tmp_path, "ch1")
+    _scored_chapter(tmp_path, "ch2", passed=False)
+    assert refscore.gate(tmp_path, "ch2") == (False, "latest run not passed")
+
+
+def test_a_borrowed_score_needs_that_chapters_gate_to_pass(tmp_path):
+    _scored_chapter(tmp_path, "ch1", passed=False)
+    assert refscore.gate(tmp_path, "ch2") == (False, "ch1: latest run not passed")
+
+
+def test_the_newest_score_run_is_borrowed_even_when_an_older_one_passed(tmp_path):
+    _scored_chapter(tmp_path, "ch1")
+    _scored_chapter(tmp_path, "ch2", run_id="2026-12-22T010000Z", passed=False)
+    assert refscore.gate(tmp_path, "ch3") == (False, "ch2: latest run not passed")
+
+
+def test_a_score_of_another_writer_prompt_is_not_borrowed(tmp_path):
+    _scored_chapter(tmp_path, "ch1", writer="pass2-v0")
+    assert refscore.gate(tmp_path, "ch2") == (False, "ch1 was scored with another writer prompt")
+
+
+def test_a_run_without_a_writer_was_written_by_v8(tmp_path, monkeypatch):
+    _scored_chapter(tmp_path, "ch1", writer=None)
+    monkeypatch.setattr(refscore, "PROMPT", "pass2-v8")
+    assert refscore.gate(tmp_path, "ch2")[0]
+    monkeypatch.setattr(refscore, "PROMPT", "pass2-v9")
+    assert refscore.gate(tmp_path, "ch2") == (False, "ch1 was scored with another writer prompt")
+
+
+def test_a_score_run_records_the_prompt_that_wrote_the_drafts(tmp_path):
+    data, drafts = _setup(tmp_path, ["A.", "B."])
+
+    def score():
+        return refscore.score_run(
+            data, "ch1", drafts, "t", 15.0, 0.3, judge_fn=lambda *a, **k: None
+        )["writer"]
+
+    assert score() == "pass2-v8"
+    (drafts / "ch1-s002").mkdir()
+    other = _doc("ch1-s002", ["A.", "B."], producer=None) | {"prompt_version": "pass2-v0"}
+    (drafts / "ch1-s002" / "pass2.json").write_text(json.dumps(other), encoding="utf-8")
+    assert score() == "mixed"  # matches no prompt, so nothing borrows it

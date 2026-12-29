@@ -2462,3 +2462,18 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
 - **Concept: atomic is not the same as always allowed.** Writing a temporary file and renaming it protects the old
   file from a half-finished write. Linux allows the rename while another program reads the file; Windows usually
   refuses, so there it needs a retry.
+
+## 2026-12-28: chapter 2 begins, and three guards that said no
+
+- **Chapter 2 (7 scenes, 49 clips):** local notes and Sonnet shot descriptions 49 of 49; Sonnet used 3,421,494 tokens.
+  The cast draft took 47.5 s on the desktop: 9 speakers, 2 carried over from chapter 1, 1 rejected.
+- **Failed: Pass 2 would not start** ("reference gate: no score run"). The gate looked only in the chapter's own folder,
+  and a new chapter has no approved scenes to score against. ADR 0149 lets it use chapter 1's score while the writer
+  prompt is the same.
+- **Failed: one speaker's card came back blank.** The model's label used "nobleman", and two later scenes have a speaker
+  called exactly that, so the name guard refused it four times. At temperature 0 a retry gives the same answer; one
+  changed word passed.
+- **Failed: the names page crashed** after a wrongly placed scene was removed by hand from `borders.json` but not from
+  `lines.json`, which still pointed at it.
+- **Concept: a gate should ask the question its evidence answers.** The score says whether this writer prompt is good
+  enough. Tying it to the chapter asked something the first run of any chapter can never answer.

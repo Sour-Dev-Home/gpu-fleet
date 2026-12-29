@@ -153,6 +153,7 @@ updated to point to it.
 | [0146](0146-a-movie-card-reaches-the-mod-once-its-cues-passed-a-check.md) | A movie card reaches the mod only once `fleet-pass2 check` passed for exactly its cues: a cut rule in code, Sonnet on the frames, a second call before a failure, the maintainer may accept, and what a new wording dropped is noted | Accepted |
 | [0147](0147-use-asks-when-the-scene-changed.md) | The scene editor asks before Use when the scene changed since its draft was made or last used (one state comparison, one way of swapping `pass2.json`), can start a draft again from the file in place, lists the kept versions with Put back, and the queue and export say a scene changed since its review (amends 0100, 0102) | Accepted |
 | [0148](0148-a-job-can-be-report-only.md) | An agent job can be submitted as report-only: `done` with a report, a passed check and a confirmed "no PR"; the worker pushes nothing for it and its follow-ups stay report-only (amends 0119, 0129, 0142) | Accepted |
+| [0149](0149-a-chapter-without-a-score-run-uses-the-scored-chapters-gate.md) | A chapter with no score run of its own uses the newest scored chapter's reference gate, while the writer prompt is the one scored there (amends 0134) | Proposed |
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
 Template: Status, Date, Context, Decision, Consequences, Trade-offs (a table: Chosen, Rejected, What we give up,
