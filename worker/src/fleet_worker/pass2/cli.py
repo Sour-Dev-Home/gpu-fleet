@@ -594,7 +594,7 @@ def main(argv: list[str] | None = None) -> int:
         ):  # a whole-chapter run, with or without --out, waits for the reference gate (ADR 0134)
             from . import refscore
 
-            ok, why = refscore.gate(a.data, a.chapter)
+            ok, why = refscore.gate(a.data, a.chapter, writer=a.writer)
             if not ok:
                 print(f"reference gate: {why}", file=sys.stderr)
                 return 1

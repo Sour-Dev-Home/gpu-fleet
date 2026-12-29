@@ -4,6 +4,7 @@ derived text stays in the scene files."""
 import hashlib
 import json
 import random
+import re
 import statistics
 from pathlib import Path
 
@@ -135,9 +136,8 @@ def _read_hashed(path: Path) -> tuple[dict | None, str | None]:
 
 
 TRUST = 0.80
-UNRECORDED_WRITER = (
-    "pass2-v8"  # the latest run from before run files named the writer prompt (ADR 0149)
-)
+UNRECORDED_WRITER = "sonnet pass2-v8"  # the latest run from before files named one (ADR 0149)
+_CHAPTER = re.compile(r"ch\d+")
 
 
 def _runs(data: Path, chapter: str) -> list[Path]:
@@ -159,33 +159,37 @@ def agreement(data: Path, chapter: str) -> float | None:
     return round(sum(answers) / len(answers), 4) if answers else None
 
 
-def _scored_elsewhere(data: Path, chapter: str) -> str | None:
-    """The other chapter with the newest score run (run ids are UTC times, so they sort)."""
-    newest = {p.parent.parent.name: p.name for p in sorted(data.glob("*/scores/*.json"))}
-    newest.pop(chapter, None)
+def _newest_scored(data: Path) -> str | None:
+    """The chapter with the newest score run (run ids are UTC times, so they sort); a backup folder is not one."""
+    newest = {
+        p.parent.parent.name: p.name
+        for p in sorted(data.glob("*/scores/*.json"))
+        if _CHAPTER.fullmatch(p.parent.parent.name)
+    }
     return max(newest, key=lambda ch: newest[ch], default=None)
 
 
-def gate(data: Path, chapter: str) -> tuple[bool, str]:
+def gate(data: Path, chapter: str, writer: str = "sonnet") -> tuple[bool, str]:
     """A chapter with score runs answers for itself. One with none borrows the newest scored chapter's gate, while
-    the writer prompt is still the one scored there (ADR 0149)."""
+    the writer (its model and prompt) is still the one scored there (ADR 0149)."""
     if _runs(data, chapter):
         return _own_gate(data, chapter)
-    other = _scored_elsewhere(data, chapter)
+    other = _newest_scored(data)
     if other is None:
         return False, "no score run"
     ok, why = _own_gate(data, other)
     if not ok:
         return False, f"{other}: {why}"
-    if ((latest_run(data, other) or {}).get("writer") or UNRECORDED_WRITER) != PROMPT:
-        return False, f"{other} was scored with another writer prompt"
+    scored = (latest_run(data, other) or {}).get("writer") or UNRECORDED_WRITER
+    if scored != f"{writer} {PROMPT}":
+        return False, f"{other} was scored with another writer ({scored})"
     return True, f"passed (scored on {other})"
 
 
 def _own_gate(data: Path, chapter: str) -> tuple[bool, str]:
     last = latest_run(data, chapter)
-    if last is None:
-        return False, "no score run"
+    if last is None:  # gate() only asks about a chapter that has a run file
+        return False, "latest run unreadable"
     current = reference.latest(data, chapter)
     if current is None or last.get("reference") != current:
         return False, "reference changed since the latest run"
@@ -235,7 +239,7 @@ def score_run(data: Path, chapter: str, draft: Path, now: str, cps: float, margi
     for sid, ref in sorted(refs.items()):
         d, sha = _read_hashed(draft / sid / "pass2.json")
         if d is not None:
-            writers.add(d.get("prompt_version"))
+            writers.add(f"{d.get('model')} {d.get('prompt_version')}")
         if d is not None and (
             d.get("producer") == "hand" or sha == shas[sid]["sha256"] or d.get("scene") != sid
         ):  # the reference, or a copy of it, is not a draft
@@ -256,7 +260,7 @@ def score_run(data: Path, chapter: str, draft: Path, now: str, cps: float, margi
             spot.append({"scene": sid, "kind": k, "id": i, "verdict": v, "agree": None})
     run_id = now.replace(":", "")
     out = {"run": run_id, "reference": version, "judge": judge.VERSION, "at": now,
-           "writer": (writers.pop() if len(writers) == 1 else None) or "mixed",
+           "writer": writers.pop() if len(writers) == 1 else "mixed",
            "draft": str(draft.resolve()), "scenes": scenes, "spot": spot,
            "passed": bool(scenes) and all(s["passed"] for s in scenes.values())}  # fmt: skip
     folder = data / chapter / "scores"

@@ -16,8 +16,9 @@ question comes back when the prompt changes, not when the chapter does.
 1. **A chapter with score runs of its own answers for itself**, as before, also when its latest run failed.
 2. **A chapter with none borrows the gate of the chapter with the newest score run.** That chapter's gate must pass in
    full: reference, bar, judge version, spot checks and agreement. An older pass elsewhere does not stand in for it.
-3. **Only while the writer prompt is the one scored.** Each run file now records it as `writer` (`mixed` when the drafts
-   differ, which nothing borrows). A run without the field counts as `pass2-v8`, which wrote chapter 1's latest run.
+3. **Only while the writer is the one scored:** the same model (`sonnet` or local) and the same prompt version. Each run
+   file now records both as `writer` (`mixed` when the drafts differ, which nothing borrows). A run without the field
+   counts as `sonnet pass2-v8`, which wrote chapter 1's latest run. So `--writer local` cannot use Sonnet's score.
 
 ## Consequences
 - The Pass 2 step works for every new chapter without new score runs.
@@ -28,7 +29,7 @@ question comes back when the prompt changes, not when the chapter does.
 | Chosen | Rejected | What we give up | Revisit when |
 |---|---|---|---|
 | Borrow the newest scored chapter's gate | A reference set per chapter | A number for how well the prompt does on each chapter | Reviews of a new chapter need many more edits than chapter 1's |
-| Tie it to the writer prompt version | Tie it to the resolved Sonnet model too | A new Sonnet build behind the same name is not re-scored | Text quality changes with no prompt change |
+| Tie it to the model name and prompt version | Tie it to the resolved Sonnet model too | A new Sonnet build behind the same name is not re-scored | Text quality changes with no prompt change |
 | Newest score run decides | Any chapter that passes | One failed newer run closes the gate for the rest | Chapters are scored often enough for that to get in the way |
 
 ## Alternatives considered
