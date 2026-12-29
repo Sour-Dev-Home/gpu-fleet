@@ -2475,5 +2475,12 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   changed word passed.
 - **Failed: the names page crashed** after a wrongly placed scene was removed by hand from `borders.json` but not from
   `lines.json`, which still pointed at it.
+- **Failed: a speaker was named at their first line,** which the maintainer called a spoiler. The name rule allows it
+  from that line on. The name is now on hold for the chapter and the scene was written again (24,480 tokens). A rule
+  that the first note describes and only later notes name is still to be built.
+- **Failed: a card said the scene opened with minus 162.8 s of silence.** The first line had been matched to a moment
+  almost 3 minutes before the scene, with a score of 0.5; its only silent cue was placed 160 s after that line. The time
+  was corrected by hand to 1.9 s and the cue removed. A check that every line falls inside its scene is still to be
+  built.
 - **Concept: a gate should ask the question its evidence answers.** The score says whether this writer prompt is good
   enough. Tying it to the chapter asked something the first run of any chapter can never answer.

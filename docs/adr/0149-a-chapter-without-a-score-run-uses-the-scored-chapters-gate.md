@@ -1,6 +1,6 @@
 # 0149. A chapter without a score run uses the scored chapter's gate
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-28)
 **Date:** 2026-12-28
 **Amends:** [0134](0134-sonnet-judges-drafts-against-an-approved-reference-set.md) (the gate)
 
