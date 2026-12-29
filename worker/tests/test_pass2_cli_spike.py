@@ -9,7 +9,9 @@ from fleet_worker.pass2 import bundle, cli, config
 def _gate_passes(
     monkeypatch,
 ):  # these tests run whole chapters; the guard has its own tests (ADR 0134)
-    monkeypatch.setattr("fleet_worker.pass2.refscore.gate", lambda data, chapter: (True, "passed"))
+    monkeypatch.setattr(
+        "fleet_worker.pass2.refscore.gate", lambda data, chapter, **_: (True, "passed")
+    )
 
 
 def write(path, doc):

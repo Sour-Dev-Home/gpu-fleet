@@ -2480,3 +2480,25 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
 - **Concept: a click must be answered before the work is.** Acknowledge it in the page at once and refuse repeats
   there; speed only shortens the window. Sharing a result within one request needs no invalidation; keeping it between
   requests would, because other processes write the same files.
+
+## 2026-12-28: chapter 2 begins, and three guards that said no
+
+- **Chapter 2 (7 scenes, 49 clips):** local notes and Sonnet shot descriptions 49 of 49; Sonnet used 3,421,494 tokens.
+  The cast draft took 47.5 s on the desktop: 9 speakers, 2 carried over from chapter 1, 1 rejected.
+- **Failed: Pass 2 would not start** ("reference gate: no score run"). The gate looked only in the chapter's own folder,
+  and a new chapter has no approved scenes to score against. ADR 0149 lets it use chapter 1's score while the writer's
+  model and prompt are the same.
+- **Failed: one speaker's card came back blank.** The model's label used "nobleman", and two later scenes have a speaker
+  called exactly that, so the name guard refused it four times. At temperature 0 a retry gives the same answer; one
+  changed word passed.
+- **Failed: the names page crashed** after a wrongly placed scene was removed by hand from `borders.json` but not from
+  `lines.json`, which still pointed at it.
+- **Failed: a speaker was named at their first line,** which the maintainer called a spoiler. The name rule allows it
+  from that line on. The name is now on hold for the chapter and the scene was written again (24,480 tokens). A rule
+  that the first note describes and only later notes name is still to be built.
+- **Failed: a card said the scene opened with minus 162.8 s of silence.** The first line had been matched to a moment
+  almost 3 minutes before the scene, with a score of 0.5; its only silent cue was placed 160 s after that line. The time
+  was corrected by hand to 1.9 s and the cue removed. A check that every line falls inside its scene is still to be
+  built.
+- **Concept: a gate should ask the question its evidence answers.** The score says whether this writer prompt is good
+  enough. Tying it to the chapter asked something the first run of any chapter can never answer.

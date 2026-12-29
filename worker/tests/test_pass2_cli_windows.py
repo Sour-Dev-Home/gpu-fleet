@@ -119,7 +119,7 @@ def test_an_out_run_without_scene_still_skips_a_scene_hand_made_in_data(
     tmp_path, run_env, monkeypatch
 ):
     path, raw = _hand_made_in_data(tmp_path)
-    monkeypatch.setattr("fleet_worker.pass2.refscore.gate", lambda data, chapter: (True, "ok"))
+    monkeypatch.setattr("fleet_worker.pass2.refscore.gate", lambda data, chapter, **_: (True, "ok"))
     out = tmp_path / "trial"
     args = [*_args_without_scene(tmp_path), "--out", str(out)]
     assert cli.main(args) == 0
