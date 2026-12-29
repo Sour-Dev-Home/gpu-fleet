@@ -179,10 +179,15 @@ function borders() {
     // The one primary action follows the state: Looks right until a border moves, then Save keeps the move.
     save.classList.toggle("p", st.dirty); confirm.classList.toggle("p", !st.dirty);
     dirtyNote.hidden = !!busy || !st.dirty || st.bad;
+    // a move made while busy would not be in the save: nothing moves until it is over, for the same reason
+    for (const c of [sliders.start, sliders.end, ...document.querySelectorAll("[data-set]")]) {
+      c.disabled = !!busy;
+      if (busy) c.setAttribute("aria-describedby", "save-why");
+      else if (c.getAttribute("aria-describedby") === "save-why") c.removeAttribute("aria-describedby");
+    }
   }
   let busy = ""; // the line said while a save is in flight or the queue is loading
-  // the Back button can bring this page back as it was left (the browser's back/forward cache): working again
-  window.addEventListener("pageshow", e => { if (e.persisted && busy) { busy = ""; show(); } });
+  const hold = holder(line => { busy = line; show(); });
   // a trimmed leftover is not unsaved work: a choice sends it, and the page then leaves for the queue
   if (!leftover) window.addEventListener("beforeunload", e => { if (dirty()) e.preventDefault(); });
   const playhead = document.getElementById("playhead"), head = document.getElementById("head");
@@ -200,6 +205,7 @@ function borders() {
   }));
   // A border takes the video's current time (in source seconds), clamped to the window (a leftover: to the leftover).
   const setHere = name => {
+    if (busy) return; // the S and E keys
     const t = inside(from + video.currentTime);
     sliders[name].value = t.toFixed(3);
     last = name;
@@ -244,22 +250,32 @@ function borders() {
   });
   const status = document.getElementById("status");
   const send = action => {
-    busy = "Saving…";
-    const sent = post(`/api/scene/${sec.dataset.scene}/borders`,
-                      {action, start: +sliders.start.value, end: +sliders.end.value});
-    show();
-    sent.then(r => {
-      sec.dataset.start = sliders.start.value; sec.dataset.end = sliders.end.value; // now saved
-      busy = "Saved, loading…";
-      show();
+    const start = sliders.start.value, end = sliders.end.value;
+    hold("Saving…");
+    post(`/api/scene/${sec.dataset.scene}/borders`, {action, start: +start, end: +end}).then(r => {
+      sec.dataset.start = start; sec.dataset.end = end; // what was sent is what is saved
+      hold("Saved, loading…");
       status.textContent = "saved";
       backToQueue(`${action === "confirm" ? "Confirmed" : "Saved"} the borders of ${sec.dataset.scene}.`, r.recorded);
     })
-      .catch(e => { busy = ""; show(); status.textContent = e.message; toast(e.message, true); });
+      .catch(e => { hold(""); status.textContent = e.message; toast(e.message, true); });
   };
   confirm?.addEventListener("click", () => send("confirm")); // a leftover page has neither (leftover.js sends)
   save?.addEventListener("click", () => send("save"));
   show();
+}
+
+// hold(line) holds a page's buttons while it saves or leaves, hold("") gives them back. They also come back when the
+// browser restores the page as it was left (the back/forward cache), and after 15 s without an answer or a next page.
+function holder(set) {
+  let timer = 0;
+  const hold = line => {
+    clearTimeout(timer);
+    if (line) timer = setTimeout(() => set(""), 15000);
+    set(line);
+  };
+  window.addEventListener("pageshow", e => { if (e.persisted) hold(""); });
+  return hold;
 }
 
 // A saved border or card goes back to the queue with its toast: the queue restores `fleet-toast` and shows Undo for
@@ -366,15 +382,14 @@ function card() {
   // while the card saves and the queue loads, both buttons are off and the line beside them says why (as the borders')
   const why = document.getElementById("card-why");
   const buttons = ["card-accept", "card-save"].map(id => document.getElementById(id));
-  const hold = line => {
+  const hold = holder(line => {
     for (const b of buttons) {
       b.disabled = !!line;
       if (line) b.setAttribute("aria-describedby", "card-why"); else b.removeAttribute("aria-describedby");
     }
     why.hidden = !line;
     why.textContent = line;
-  };
-  window.addEventListener("pageshow", e => { if (e.persisted) hold(""); });
+  });
   const send = action => {
     const sent = post(`/api/scene/${sec.dataset.scene}/card`, {action, card: value()});
     hold("Saving…");

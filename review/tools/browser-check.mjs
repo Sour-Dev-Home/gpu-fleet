@@ -397,6 +397,15 @@ try {
   await sleep(300);
   check("more clicks and keys while it saves send nothing", posts() === 1, `${posts()} saves sent`);
   check("a slider moved while it saves re-enables no button", await nudge(), JSON.stringify(await borderPair()));
+  // a move made now would not be in the save, so none can be made: sliders, Set here buttons, and the S and E keys
+  const movers = () => b.js(`[...document.querySelectorAll('#start, #end, [data-set]')].map(c => c.disabled).join()`);
+  const ends = () => b.js("document.getElementById('start').value + ' ' + document.getElementById('end').value");
+  const endsBefore = await ends();
+  await b.js("document.activeElement?.blur(); document.querySelector('video').currentTime += 1; 0");
+  await tap("s"); await tap("e");
+  const frozen = await movers();
+  check("no border can be moved while it saves", !frozen.includes("false") && await ends() === endsBefore,
+        `${frozen}; ${endsBefore} -> ${await ends()}`);
   for (const p of held.splice(0)) await answer(p, 409, { detail: "invented refusal" });
   await settled("document.querySelector('#toast.show.error')?.textContent === 'invented refusal'");
   const failed = await borderPair();
@@ -404,6 +413,7 @@ try {
         failed.off === "false,true" && failed.why === "No border moved"
         && await b.js("document.querySelector('#toast.show.error')?.textContent === 'invented refusal'"),
         JSON.stringify(failed));
+  check("a failed save lets the borders move again", !(await movers()).includes("true"), await movers());
   // a successful save: the page says so until the queue's page arrives
   await click(b, "#confirm"); await waitHeld(1);
   await letGo(held.shift()); await waitHeld(1); // the save went through; now the queue's page is asked for
@@ -438,6 +448,16 @@ try {
   const restored = await borderPair();
   check("a page restored from the back/forward cache has working buttons",
         restored.off === "false,true" && restored.why === "No border moved", JSON.stringify(restored));
+  // a queue page that never comes (Esc, a stopped app): the 15 s wait is cut short here
+  const hurry = () => b.js(`(() => { const real = window.setTimeout;
+    window.setTimeout = (f, ms, ...a) => real(f, ms === 15000 ? 600 : ms, ...a); return 0; })()`);
+  await hurry();
+  await click(b, "#confirm"); await waitHeld(1);
+  await answer(held.shift(), 200, { recorded: [] }); await waitHeld(1);
+  await stayPut(); await sleep(900);
+  const stuck = await borderPair();
+  check("when the next page never comes, the buttons come back", stuck.off === "false,true"
+        && stuck.why === "No border moved", JSON.stringify(stuck));
   // and by the real Back button, whether or not this browser kept the page
   await click(b, "#confirm"); await waitHeld(1);
   if (posts()) await answer(held.shift(), 200, { recorded: [] });
@@ -466,6 +486,24 @@ try {
   const cardFailed = await cardPair();
   check("a failed card save gives its buttons back, with no reason left", cardFailed.off === "false,false"
         && cardFailed.why === "", JSON.stringify(cardFailed));
+  const cardSaved = async () => {
+    await click(b, "#card-accept"); await waitHeld(1);
+    await answer(held.shift(), 200, { recorded: [] }); await waitHeld(1);
+    await stayPut();
+    return cardPair();
+  };
+  const cardLeaving = await cardSaved();
+  check("once the card is saved, it says Saved, loading… with both buttons off",
+        holds(cardLeaving, "Saved, loading…"), JSON.stringify(cardLeaving));
+  await b.js("dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true})); 0");
+  const cardRestored = await cardPair();
+  check("a restored page's card has working buttons", cardRestored.off === "false,false" && cardRestored.why === "",
+        JSON.stringify(cardRestored));
+  await hurry();
+  await cardSaved(); await sleep(900);
+  const cardStuck = await cardPair();
+  check("when the next page never comes, the card's buttons come back", cardStuck.off === "false,false"
+        && cardStuck.why === "", JSON.stringify(cardStuck));
   await b.send("Fetch.disable");
   await b.go(`${demo.base}/`);
   const politeness = () => b.js("(t => `${t.getAttribute('role')} ${t.getAttribute('aria-live')}`)(document.getElementById('toast'))");

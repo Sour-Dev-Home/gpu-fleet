@@ -2473,7 +2473,10 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   request now computes the names model once (it was three times) and reads the script table once for all hand-made
   scenes (it was once per scene), and a save's reply no longer builds a queue the page did not follow.
 - **Numbers** (in-process, invented data: 60,000 table rows, 40 scenes, 16 hand-made): the front page 3.25 s to 0.75 s,
-  a borders save 2.52 s to 0.03 s.
+  a borders save 2.52 s to 0.03 s. On the copy of the real data, both timed one after the other: 2.1 s to 0.6 s.
+- **Found in review:** a border moved while the save was in flight was lost and shown as saved (an older bug), and the
+  new disabled buttons had no way back when the next page never came. Nothing moves during a save now, and everything
+  comes back after 15 s.
 - **Concept: a click must be answered before the work is.** Acknowledge it in the page at once and refuse repeats
   there; speed only shortens the window. Sharing a result within one request needs no invalidation; keeping it between
   requests would, because other processes write the same files.

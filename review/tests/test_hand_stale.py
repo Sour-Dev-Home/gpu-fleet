@@ -125,6 +125,14 @@ def test_the_queue_reads_the_table_once_for_every_hand_made_scene(make_client, r
     assert [i["scene"] for i in got if STALE in i["reason"]] == ["ch1-s002"]
 
 
+def test_a_table_row_that_names_no_scene_does_not_fail_the_queue(make_client, room, monkeypatch):  # noqa: F811
+    c = make_client()
+    made(c, room)
+    real = listen.table_rows
+    monkeypatch.setattr(listen, "table_rows", lambda t, e: [*real(t, e), {"order": 9}])
+    assert stale_items(c) == []
+
+
 def test_without_the_script_table_the_queue_does_not_judge(make_client, room):  # noqa: F811
     made(make_client(), room)
     assert stale_items(make_client(table=False)) == []

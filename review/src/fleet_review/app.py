@@ -317,7 +317,7 @@ def create_app(
             if not every:
                 every.append(listen.table_rows(table, {s.event for s in scenes}))
             rows = every[0]
-            return None if rows is None else [r for r in rows if r["scene"] in events]
+            return None if rows is None else [r for r in rows if r.get("scene") in events]
 
         def stale(scene: str, doc: dict) -> bool:
             try:
