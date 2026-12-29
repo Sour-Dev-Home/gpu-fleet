@@ -40,7 +40,8 @@ def test_save_records_set_for_moved_and_confirm_for_unmoved(client, store, data)
     )
     assert (start.kind, start.value, start.based_on) == ("confirm", 10.0, sha)
     assert (end.kind, end.value, end.producer) == ("set", 32.2, "test")
-    assert r.json()["next"] == "/scene/ch1-s001#borders"  # a neighbour comes next (the movie too)
+    nxt = client.get("/next", follow_redirects=False).headers["location"]
+    assert nxt == "/scene/ch1-s001#borders"  # a neighbour comes next (the movie too)
 
 
 def test_border_values_are_rounded_to_ms(client, store):

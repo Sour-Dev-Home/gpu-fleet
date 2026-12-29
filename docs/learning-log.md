@@ -2462,3 +2462,18 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
 - **Concept: atomic is not the same as always allowed.** Writing a temporary file and renaming it protects the old
   file from a half-finished write. Linux allows the rename while another program reads the file; Windows usually
   refuses, so there it needs a retry.
+
+## 2026-12-28: six clicks on "Looks right", six saves
+
+- **Failed:** the maintainer clicked "Looks right" six times, 1 to 4 s apart, and each click saved the same borders
+  again. Nothing on the page changed while it waited: the save's reply first built the whole queue, then the queue's
+  page built it again (the front page took 4.3 s on a copy of the real data with the full game's script table, with a
+  test suite running alongside).
+- **Fixed:** both buttons turn off at the click, beside "Saving…" then "Saved, loading…" (the scene card's too). One
+  request now computes the names model once (it was three times) and reads the script table once for all hand-made
+  scenes (it was once per scene), and a save's reply no longer builds a queue the page did not follow.
+- **Numbers** (in-process, invented data: 60,000 table rows, 40 scenes, 16 hand-made): the front page 3.25 s to 0.75 s,
+  a borders save 2.52 s to 0.03 s.
+- **Concept: a click must be answered before the work is.** Acknowledge it in the page at once and refuse repeats
+  there; speed only shortens the window. Sharing a result within one request needs no invalidation; keeping it between
+  requests would, because other processes write the same files.

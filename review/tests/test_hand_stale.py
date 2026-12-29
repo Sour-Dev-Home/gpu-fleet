@@ -113,6 +113,18 @@ def test_a_file_made_before_the_record_gets_no_item(make_client, room):  # noqa:
     assert stale_items(c) == []
 
 
+def test_the_queue_reads_the_table_once_for_every_hand_made_scene(make_client, room, monkeypatch):  # noqa: F811
+    c = make_client()
+    doc = json.loads((made(c, room) / listen.MACHINE).read_text(encoding="utf-8"))
+    listen.write_json_atomic(room / "ch1-s002" / listen.MACHINE, {**doc, "scene": "ch1-s002"})
+    real, reads = listen.table_rows, []
+    monkeypatch.setattr(listen, "table_rows", lambda t, e: reads.append(e) or real(t, e))
+    got = c.get("/api/queue").json()
+    assert len(reads) == 1
+    # and each scene is still judged on its own rows: s002 is not what s001's file was made from
+    assert [i["scene"] for i in got if STALE in i["reason"]] == ["ch1-s002"]
+
+
 def test_without_the_script_table_the_queue_does_not_judge(make_client, room):  # noqa: F811
     made(make_client(), room)
     assert stale_items(make_client(table=False)) == []

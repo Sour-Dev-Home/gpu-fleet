@@ -266,9 +266,27 @@ def create_app(
         except (SourceError, names.RecordError) as e:
             raise HTTPException(400, f"nothing saved: {e}") from e
 
-    def names_items(scenes, first):
+    def names_once(scenes):
+        """One request's names model: `names_model` on the first call, its answer (or SourceError) on every later one.
+        Never kept across requests: other processes write the files and the database."""
+        got: list = []
+
+        def model():
+            if not got:
+                try:
+                    got.append((names_model(scenes), None))
+                except SourceError as e:
+                    got.append((None, e))
+            value, error = got[0]
+            if error is not None:
+                raise error
+            return value
+
+        return model
+
+    def names_items(first, names_of):
         try:
-            model = names_model(scenes)
+            model = names_of()
         # never fail the whole queue for the table (as bible.queue_items): a note above the deck
         except SourceError as e:
             return [QueueItem(next(iter(first.values())), "names", 0, f"Can't read: {e}", url="/names", kind="problem")] if first else []  # fmt: skip
@@ -289,28 +307,38 @@ def create_app(
             first.setdefault(s.chapter, s.scene)
         return first
 
-    def hand_stale():
+    def hand_stale(scenes, views):
         """ADR 0102: (scene, doc) -> whether a hand-made pass2.json's inputs changed after Use. A scene whose inputs
-        cannot be read gets no item (never a failed queue); the rates are read once per queue load."""
-        rates = []
+        cannot be read gets no item (never a failed queue); the rates and the script table are read once per queue
+        load."""
+        rates, every = [], []
+
+        def rows_of(events: set[str]) -> list[dict] | None:
+            if not every:
+                every.append(listen.table_rows(table, {s.event for s in scenes}))
+            rows = every[0]
+            return None if rows is None else [r for r in rows if r["scene"] in events]
 
         def stale(scene: str, doc: dict) -> bool:
             try:
                 if not rates:
                     rates.append(editor_rates())
-                return editor.is_stale(room(scene), *rates[0], doc)
+                view = views[scene]
+                folder = chapter_dirs(data, scenes)[view.borders.chapter]
+                ctx = listen.context(data, scenes, view, folder, table, rows_of)
+                return editor.is_stale(ctx, *rates[0], doc)
             except (SourceError, HTTPException, OSError, ValueError):
                 return False
 
         return stale
 
-    def extra_items(scenes):
+    def extra_items(scenes, views, names_of):
         first = first_scenes(scenes)
         return (
             bible.queue_items(chapter_dirs(data, scenes), first, store, scene_orders(scenes))
-            + names_items(scenes, first)
+            + names_items(first, names_of)
             + pass2review.scene_cards(
-                pass2review.queue_items(data, scenes, store, hand_stale())
+                pass2review.queue_items(data, scenes, store, hand_stale(scenes, views))
                 + pass2review.verdict_items(data, scenes, store)
             )
         )
@@ -372,9 +400,9 @@ def create_app(
             for lo in found
         ]
 
-    def queue(scenes, ds):
+    def queue(scenes, ds, names_of=None):
         """The review queue in stage order (ADR 0092): borders, leftovers, the jobs to run on confirmed scenes, then
-        the checks; skipped items last in their stage."""
+        the checks; skipped items last in their stage. `names_of`: the request's `names_once`, when it has one."""
         views = scene_views(scenes, store)
 
         def not_run(scene: str) -> list[tuple[str, str]]:
@@ -396,7 +424,7 @@ def create_app(
             scenes,
             store,
             ds,
-            more=extra_items(scenes),
+            more=extra_items(scenes, views, names_of or names_once(scenes)),
             not_run=not_run if runner else None,
             leftover_items=leftover_items(scenes, views),
             skips=skipped,
@@ -419,7 +447,7 @@ def create_app(
             return None
         return q[0].url or f"/scene/{q[0].scene}#{q[0].panel}"
 
-    def stage_done(chapter: str, scenes, views, ds, items) -> dict[int, int]:
+    def stage_done(chapter: str, scenes, views, ds, items, names_of) -> dict[int, int]:
         """The finished units of one chapter per stage (ADR 0092's progress), derived on each call. A unit with an
         open item in `items` (the queue) is open, never done as well: a pass 2 scene whose texts are confirmed but
         still flagged, or decided names whose file is out of date (fix wave 9)."""
@@ -467,7 +495,7 @@ def create_app(
             st = None
         done[5] += int(st is not None and bool(st.confirmed))
         try:
-            model = names_model(scenes)
+            model = names_of()
         except SourceError:
             model = None
         view = model[5].get(chapter) if model is not None else None
@@ -477,8 +505,10 @@ def create_app(
     def queue_progress(chapter: str) -> Progress:
         scenes, views, ds = state()
         chapter_of = {s.scene: s.chapter for s in scenes}
-        items = queue(scenes, ds)
-        return progress(items, chapter_of, chapter, stage_done(chapter, scenes, views, ds, items))
+        names_of = names_once(scenes)
+        items = queue(scenes, ds, names_of)
+        done = stage_done(chapter, scenes, views, ds, items, names_of)
+        return progress(items, chapter_of, chapter, done)
 
     # the card page's progress line (Task 7) reads it; so do the tests
     app.state.queue_progress = queue_progress
@@ -529,7 +559,8 @@ def create_app(
     def home(view: str = ""):
         """The queue as one card (ADR 0092), or every item grouped by stage with `?view=all`."""
         scenes, views, ds = state()
-        items = queue(scenes, ds)
+        names_of = names_once(scenes)
+        items = queue(scenes, ds, names_of)
         cards = deck(items)
         chapters = list(chapter_dirs(data, scenes))
         chapter_of = {s.scene: s.chapter for s in scenes}
@@ -551,7 +582,10 @@ def create_app(
                 chapters=chapters,
                 chapter=chapter,
                 progress=progress(
-                    items, chapter_of, chapter, stage_done(chapter, scenes, views, ds, items)
+                    items,
+                    chapter_of,
+                    chapter,
+                    stage_done(chapter, scenes, views, ds, items, names_of),
                 )
                 if chapter
                 else None,
@@ -565,7 +599,7 @@ def create_app(
                 decision=decision,
                 run_label=run_label,
                 agreement=agreement_table() if view == "all" else {},
-                names_todo=names_todo(scenes),
+                names_todo=names_todo(names_of),
                 view_all=view == "all",
                 new_chapter=pipeline_state.next_chapter(data) if runner is not None else None,
             )
@@ -577,11 +611,11 @@ def create_app(
         def styleguide_page():
             return inventory.page()
 
-    def names_todo(scenes) -> int | None:
+    def names_todo(names_of) -> int | None:
         """The names link's count: the names on the card (ADR 0088: undecided and not waiting, or back from waiting).
         None (a plain link) without a record or a readable table, so the home page never fails for the names data."""
         try:
-            model = names_model(scenes)
+            model = names_of()
         except SourceError:
             return None
         return None if model is None else len(namecands.card_rows(model[3]))
@@ -937,7 +971,7 @@ def create_app(
 
     @app.post("/api/scene/{scene}/borders")
     def save_borders(scene: str, body: dict):
-        scenes, view, ds = view_of(scene)
+        _, view, _ = view_of(scene)
         s = view.borders
         action = body.get("action")
         if action == "confirm":
@@ -966,11 +1000,12 @@ def create_app(
                 reason=body.get("reason"),
             )
             recorded.append(c.id)
-        return {"recorded": recorded, "next": next_url(scenes, ds)}
+        # no next item: the page goes to the queue, and building it here as well only delayed that
+        return {"recorded": recorded}
 
     @app.post("/api/scene/{scene}/card")
     def save_card(scene: str, body: dict):
-        scenes, view, ds = view_of(scene)
+        _, view, ds = view_of(scene)
         d = ds.get(scene)
         if d is None:
             raise HTTPException(404, "no card draft for this scene")
@@ -997,7 +1032,7 @@ def create_app(
             producer=d.producer,
             reason=body.get("reason"),
         )
-        return {"recorded": [c.id], "next": next_url(scenes, ds)}
+        return {"recorded": [c.id]}
 
     def mirror_places_after(row) -> None:
         """A place click or a bible card that a revert or its undo changed: bible.places.json follows (ADR 0080),

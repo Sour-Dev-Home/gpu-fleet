@@ -169,15 +169,20 @@ function borders() {
       sec.dispatchEvent(new Event("trim"));
       return;
     }
-    save.disabled = !st.dirty || st.bad; confirm.disabled = st.bad;
+    // busy (a save in flight, or the next page loading) turns both off, whatever the sliders say
+    save.disabled = !!busy || !st.dirty || st.bad; confirm.disabled = !!busy || st.bad;
     // rule 3 (ADR 0091): Save's reason, shown only while it is disabled (emptied too: a hidden line still describes)
-    saveWhy.hidden = !save.disabled; saveWhy.textContent = save.disabled ? st.why : "";
-    // Looks right is disabled only while the pair is wrong: then the same line is its reason
-    if (st.bad) confirm.setAttribute("aria-describedby", "save-why"); else confirm.removeAttribute("aria-describedby");
+    saveWhy.hidden = !save.disabled; saveWhy.textContent = busy || (save.disabled ? st.why : "");
+    // Looks right is disabled only while busy or the pair is wrong: then the same line is its reason
+    if (confirm.disabled) confirm.setAttribute("aria-describedby", "save-why");
+    else confirm.removeAttribute("aria-describedby");
     // The one primary action follows the state: Looks right until a border moves, then Save keeps the move.
     save.classList.toggle("p", st.dirty); confirm.classList.toggle("p", !st.dirty);
-    dirtyNote.hidden = !st.dirty || st.bad;
+    dirtyNote.hidden = !!busy || !st.dirty || st.bad;
   }
+  let busy = ""; // the line said while a save is in flight or the queue is loading
+  // the Back button can bring this page back as it was left (the browser's back/forward cache): working again
+  window.addEventListener("pageshow", e => { if (e.persisted && busy) { busy = ""; show(); } });
   // a trimmed leftover is not unsaved work: a choice sends it, and the page then leaves for the queue
   if (!leftover) window.addEventListener("beforeunload", e => { if (dirty()) e.preventDefault(); });
   const playhead = document.getElementById("playhead"), head = document.getElementById("head");
@@ -238,22 +243,27 @@ function borders() {
     if (hint && (k === "f" || k === "a")) hint.hidden = false;
   });
   const status = document.getElementById("status");
-  const send = action => post(`/api/scene/${sec.dataset.scene}/borders`,
-                              {action, start: +sliders.start.value, end: +sliders.end.value})
-    .then(r => {
+  const send = action => {
+    busy = "Saving…";
+    const sent = post(`/api/scene/${sec.dataset.scene}/borders`,
+                      {action, start: +sliders.start.value, end: +sliders.end.value});
+    show();
+    sent.then(r => {
       sec.dataset.start = sliders.start.value; sec.dataset.end = sliders.end.value; // now saved
+      busy = "Saved, loading…";
       show();
       status.textContent = "saved";
       backToQueue(`${action === "confirm" ? "Confirmed" : "Saved"} the borders of ${sec.dataset.scene}.`, r.recorded);
     })
-    .catch(e => { status.textContent = e.message; toast(e.message, true); });
+      .catch(e => { busy = ""; show(); status.textContent = e.message; toast(e.message, true); });
+  };
   confirm?.addEventListener("click", () => send("confirm")); // a leftover page has neither (leftover.js sends)
   save?.addEventListener("click", () => send("save"));
   show();
 }
 
 // A saved border or card goes back to the queue with its toast: the queue restores `fleet-toast` and shows Undo for
-// `recorded` (the same key leftover.js writes). The reply's `next` stays for other callers; the page no longer follows it.
+// `recorded` (the same key leftover.js writes).
 function backToQueue(said, recorded) {
   try { sessionStorage.setItem("fleet-toast", JSON.stringify({ said, recorded: recorded ?? [] })); }
   catch { /* storage refused: the queue shows no toast */ }
@@ -353,12 +363,28 @@ function card() {
       .map(t => ({appearance: t.value})).filter(p => p.appearance.trim()),
     recurring_objects: document.getElementById("objects").value.split("\n").filter(s => s.trim()),
   });
-  const send = action => post(`/api/scene/${sec.dataset.scene}/card`, {action, card: value()})
-    .then(r => {
+  // while the card saves and the queue loads, both buttons are off and the line beside them says why (as the borders')
+  const why = document.getElementById("card-why");
+  const buttons = ["card-accept", "card-save"].map(id => document.getElementById(id));
+  const hold = line => {
+    for (const b of buttons) {
+      b.disabled = !!line;
+      if (line) b.setAttribute("aria-describedby", "card-why"); else b.removeAttribute("aria-describedby");
+    }
+    why.hidden = !line;
+    why.textContent = line;
+  };
+  window.addEventListener("pageshow", e => { if (e.persisted) hold(""); });
+  const send = action => {
+    const sent = post(`/api/scene/${sec.dataset.scene}/card`, {action, card: value()});
+    hold("Saving…");
+    sent.then(r => {
+      hold("Saved, loading…");
       status.textContent = "saved";
       backToQueue(`Saved the scene card of ${sec.dataset.scene}.`, r.recorded);
     })
-    .catch(e => { status.textContent = e.message; toast(e.message, true); });
+      .catch(e => { hold(""); status.textContent = e.message; toast(e.message, true); });
+  };
   document.getElementById("add-person").addEventListener("click", () => {
     const row = document.createElement("div");
     row.className = "person-row";

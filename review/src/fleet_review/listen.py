@@ -11,6 +11,7 @@ import json
 import math
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cache
 from importlib import resources
@@ -521,16 +522,23 @@ class Context:
 
 
 def context(
-    data: Path, scenes: list[SceneBorders], view: SceneView, folder: Path, table: Path | None
+    data: Path,
+    scenes: list[SceneBorders],
+    view: SceneView,
+    folder: Path,
+    table: Path | None,
+    rows_of: Callable[[set[str]], list[dict] | None] | None = None,
 ) -> Context:
+    """`rows_of`: the script table's rows for some events, for a caller that reads the table once for many scenes."""
     s = view.borders
     mine = sorted((x for x in scenes if x.chapter == s.chapter), key=lambda x: x.start)
     names, roles = read_names_and_roles(folder)
+    events = {x.event for x in mine}
     return Context(
         view=view,
         scene_dir=inside(data, data / s.scene),  # PermissionError if a scene id escapes --data
         run=load_run(folder, s.source_sha256),
-        rows=table_rows(table, {x.event for x in mine}),
+        rows=table_rows(table, events) if rows_of is None else rows_of(events),
         names=names,
         order=[x.scene for x in mine],
         roles=roles,
