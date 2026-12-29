@@ -1728,7 +1728,9 @@ fleet-pass2 timing --data <data> --chapter ch1 --table <table> [--scene ch1-s001
 
 ### Reference set (ADR 0134)
 Every `fleet-pass2 run` without `--scene` (with or without `--out`) is refused until the reference gate passes. The
-gate also fails when the reference has a newer version than the latest score run. The steps, once per chapter:
+gate also fails when the reference has a newer version than the latest score run. A chapter with no score run of its own
+uses the newest scored chapter's gate while the writer (model and prompt) is the one scored there (ADR 0149), so the steps are
+needed once per writer, not once per chapter:
 1. Approve the scenes in the scene editor with Use (they become hand-made).
 2. `fleet-pass2 reference freeze --data D:/fleet-footage --chapter ch1 --scene ch1-s001 --scene ch1-s002 ...`
 3. A draft run: `fleet-pass2 run ... --scene ch1-s001 ... --out <dir>` for the frozen scenes. Naming them with `--scene` is what

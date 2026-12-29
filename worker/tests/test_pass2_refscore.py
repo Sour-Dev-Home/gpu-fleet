@@ -3,6 +3,7 @@ import json
 import random
 from pathlib import Path
 
+import pytest
 from fleet_worker.loop import JobFailed
 from fleet_worker.pass2 import claude_writer, cli, judge, reference, refscore
 
@@ -13,6 +14,7 @@ def _doc(sid, briefs, producer="hand", kind="movie"):
         "scene": sid,
         "kind": kind,
         "producer": producer,
+        "model": "sonnet",
         "prompt_version": "pass2-v8",
         "entries": [
             {"id": f"silent:{i + 1}", "type": "silent", "at": float(i), "brief": b, "full": b}
@@ -714,3 +716,136 @@ def test_spot_help_warns_that_it_prints_scene_text(capsys):
     except SystemExit:
         pass
     assert "never through an agent" in " ".join(capsys.readouterr().out.split())
+
+
+# ---- a chapter with no score run of its own (ADR 0149) ----
+def _scored_chapter(data, chapter, run_id="2026-12-21T010000Z", passed=True, **extra):
+    folder = data / chapter / "scores"
+    folder.mkdir(parents=True, exist_ok=True)
+    (data / chapter / "reference" / "v1").mkdir(parents=True, exist_ok=True)
+    doc = {"run": run_id, "passed": passed, "reference": "v1", "scenes": {},
+           "spot": [{"agree": True}], "writer": f"sonnet {refscore.PROMPT}", **extra}  # fmt: skip
+    (folder / f"{run_id}.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+def test_a_chapter_without_a_score_run_uses_the_scored_chapters(tmp_path):
+    _scored_chapter(tmp_path, "ch1")
+    assert refscore.gate(tmp_path, "ch2") == (True, "passed (scored on ch1)")
+
+
+def test_a_chapters_own_score_run_wins_over_another_chapters(tmp_path):
+    _scored_chapter(tmp_path, "ch1")
+    _scored_chapter(tmp_path, "ch2", passed=False)
+    assert refscore.gate(tmp_path, "ch2") == (False, "latest run not passed")
+
+
+def test_a_borrowed_score_needs_that_chapters_gate_to_pass(tmp_path):
+    _scored_chapter(tmp_path, "ch1", passed=False)
+    assert refscore.gate(tmp_path, "ch2") == (False, "ch1: latest run not passed")
+
+
+def test_the_newest_score_run_is_borrowed_even_when_an_older_one_passed(tmp_path):
+    _scored_chapter(tmp_path, "ch1")
+    _scored_chapter(tmp_path, "ch2", run_id="2026-12-22T010000Z", passed=False)
+    assert refscore.gate(tmp_path, "ch3") == (False, "ch2: latest run not passed")
+
+
+def test_a_score_of_another_writer_prompt_is_not_borrowed(tmp_path):
+    _scored_chapter(tmp_path, "ch1", writer="sonnet pass2-v0")
+    why = "ch1 was scored with another writer (sonnet pass2-v0)"
+    assert refscore.gate(tmp_path, "ch2") == (False, why)
+
+
+def test_a_run_without_a_writer_was_written_by_v8(tmp_path, monkeypatch):
+    _scored_chapter(tmp_path, "ch1", writer=None)
+    monkeypatch.setattr(refscore, "PROMPT", "pass2-v8")
+    assert refscore.gate(tmp_path, "ch2")[0]
+    monkeypatch.setattr(refscore, "PROMPT", "pass2-v9")
+    assert not refscore.gate(tmp_path, "ch2")[0]
+
+
+def test_a_score_run_records_the_prompt_that_wrote_the_drafts(tmp_path):
+    data, drafts = _setup(tmp_path, ["A.", "B."])
+
+    def score():
+        return refscore.score_run(
+            data, "ch1", drafts, "t", 15.0, 0.3, judge_fn=lambda *a, **k: None
+        )["writer"]
+
+    assert score() == "sonnet pass2-v8"
+    (drafts / "ch1-s002").mkdir()
+    other = _doc("ch1-s002", ["A.", "B."], producer=None) | {"prompt_version": "pass2-v0"}
+    (drafts / "ch1-s002" / "pass2.json").write_text(json.dumps(other), encoding="utf-8")
+    assert score() == "mixed"  # matches no writer, so nothing borrows it
+
+
+def test_the_local_writer_does_not_borrow_sonnets_score(tmp_path, capsys):
+    _scored_chapter(tmp_path, "ch1")
+    argv = ["run", "--data", str(tmp_path), "--chapter", "ch2", "--table", str(tmp_path)]
+    assert cli.main([*argv, "--writer", "local"]) == 1
+    assert "reference gate: ch1 was scored with another writer" in capsys.readouterr().err
+
+
+def test_a_backup_folder_is_not_a_scored_chapter(tmp_path):
+    _scored_chapter(tmp_path, "backup-ch1", run_id="2026-12-22T010000Z")
+    assert refscore.gate(tmp_path, "ch2") == (False, "no score run")
+    _scored_chapter(tmp_path, "ch1", passed=False)
+    assert refscore.gate(tmp_path, "ch2") == (False, "ch1: latest run not passed")
+
+
+def test_an_unreadable_latest_run_keeps_the_gate_shut_and_says_so(tmp_path):
+    _scored_chapter(tmp_path, "ch1")
+    (tmp_path / "ch1" / "scores" / "2026-12-22T010000Z.json").write_text("{", encoding="utf-8")
+    assert refscore.gate(tmp_path, "ch1") == (False, "latest run unreadable")
+    assert refscore.gate(tmp_path, "ch2") == (False, "ch1: latest run unreadable")
+
+
+NO = {"agree": False, "kind": "claims", "id": "c1", "verdict": "supported", "correct": "false"}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"spot": None},
+        {"spot": 3},
+        {"spot": ["x"]},
+        {"spot": {"a": 1}},
+        {"spot": [NO]},  # names no scene
+        {"spot": [NO | {"scene": "ch1-s001"}], "scenes": []},
+        {"spot": [NO | {"scene": "ch1-s001"}], "scenes": {"ch1-s001": {"status": "scored"}}},
+    ],
+)
+def test_a_score_run_of_the_wrong_shape_keeps_the_gate_shut_and_says_so(tmp_path, bad):
+    _scored_chapter(tmp_path, "ch1", **bad)
+    assert refscore.gate(tmp_path, "ch1") == (False, "a score run is damaged")
+    assert refscore.gate(tmp_path, "ch2") == (False, "ch1: a score run is damaged")
+
+
+def test_a_damaged_older_run_keeps_the_gate_shut_too(tmp_path):
+    _scored_chapter(tmp_path, "ch1", run_id="2026-12-20T010000Z", spot=None, judge=judge.VERSION)
+    _scored_chapter(tmp_path, "ch1", judge=judge.VERSION)
+    assert refscore.gate(tmp_path, "ch1") == (False, "a score run is damaged")
+
+
+@pytest.mark.parametrize("bad", [{"writer": ""}, {"writer": {}}, {"passed": "false"}])
+def test_a_damaged_field_does_not_read_as_a_pass(tmp_path, bad):
+    _scored_chapter(tmp_path, "ch1", **bad)
+    assert not refscore.gate(tmp_path, "ch2")[0]
+
+
+def test_drafts_of_two_models_are_recorded_as_mixed(tmp_path):
+    data, drafts = _setup(tmp_path, ["A.", "B."])
+    (drafts / "ch1-s002").mkdir()
+    other = _doc("ch1-s002", ["A.", "B."], producer=None) | {"model": "another-model"}
+    (drafts / "ch1-s002" / "pass2.json").write_text(json.dumps(other), encoding="utf-8")
+    run = refscore.score_run(data, "ch1", drafts, "t", 15.0, 0.3, judge_fn=lambda *a, **k: None)
+    assert run["writer"] == "mixed"
+
+
+def test_the_local_writer_borrows_a_score_of_its_own_model(tmp_path, monkeypatch):
+    model = cli._lock_model()[0]  # the name a local draft, and so its score run, records
+    _scored_chapter(tmp_path, "ch1", writer=f"{model} {refscore.PROMPT}")
+    monkeypatch.setattr(cli, "_run", lambda a: 0)
+    argv = ["run", "--data", str(tmp_path), "--chapter", "ch2", "--table", str(tmp_path)]
+    assert cli.main([*argv, "--writer", "local"]) == 0
+    assert cli.main([*argv, "--writer", "sonnet"]) == 1

@@ -13,7 +13,9 @@ from pass2_fixtures import make_chapter
 def _gate_passes(
     monkeypatch,
 ):  # these tests run whole chapters; the guard has its own tests (ADR 0134)
-    monkeypatch.setattr("fleet_worker.pass2.refscore.gate", lambda data, chapter: (True, "passed"))
+    monkeypatch.setattr(
+        "fleet_worker.pass2.refscore.gate", lambda data, chapter, **_: (True, "passed")
+    )
 
 
 CFG = config.defaults()

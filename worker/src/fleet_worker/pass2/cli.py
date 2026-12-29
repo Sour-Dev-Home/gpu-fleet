@@ -594,7 +594,9 @@ def main(argv: list[str] | None = None) -> int:
         ):  # a whole-chapter run, with or without --out, waits for the reference gate (ADR 0134)
             from . import refscore
 
-            ok, why = refscore.gate(a.data, a.chapter)
+            # a local draft, and so its score run, records the locked model's name
+            writer = _lock_model()[0] if a.writer == "local" else a.writer
+            ok, why = refscore.gate(a.data, a.chapter, writer=writer)
             if not ok:
                 print(f"reference gate: {why}", file=sys.stderr)
                 return 1
