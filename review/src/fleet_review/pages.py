@@ -1090,6 +1090,7 @@ def _card(scene: str, cs: CardState) -> str:
         # a plain button: the page's one accent button is the header's primary (final review I1)
         f"<div class=actions><button id=card-save class=btn>Save</button>"
         f"<button id=card-accept>Accept as is</button>"
+        f"<span id=card-why class=reason hidden></span>"  # rule 3; review.js fills it while a save is under way
         f"<span id=card-status class=sr-only></span></div></section>"
     )
 

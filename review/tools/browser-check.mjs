@@ -355,10 +355,80 @@ try {
         await b.until(`document.querySelector('#toast.show')?.textContent.startsWith('Saved the borders of d1-s006.')
           && !!document.querySelector('#toast .undo')`, 5000),
         await b.js("document.getElementById('toast').textContent"));
-  // Looks right: confirms, returns to the queue with the toast and Undo; u undoes it
+  // A save in flight (2026-12-28: six clicks on Looks right saved six times). The save and the queue's page are held
+  // at the network, so the page can be read between the click and the next page.
+  const held = [];
+  b.on(e => { if (e.method === "Fetch.requestPaused") held.push(e.params); });
+  const holdSaves = () => b.send("Fetch.enable", { patterns: [{ urlPattern: `${demo.base}/api/scene/*` },
+    { urlPattern: `${demo.base}/`, resourceType: "Document" }] });
+  const waitHeld = async n => { for (let t = 0; t < 5000 && held.length < n; t += 50) await sleep(50); await sleep(300); };
+  const letGo = p => b.send("Fetch.continueRequest", { requestId: p.requestId });
+  const answer = (p, code, body) => b.send("Fetch.fulfillRequest", { requestId: p.requestId, responseCode: code,
+    responseHeaders: [{ name: "content-type", value: "application/json" }],
+    body: Buffer.from(JSON.stringify(body)).toString("base64") });
+  const posts = () => held.filter(p => p.request.method === "POST").length;
+  // The queue's page answered with "204 No Content": the browser stays on the saved page, as it looks while the next
+  // one is still loading (a request held at the network would block this check's own reads of the page).
+  const stayPut = async () => { await answer(held.shift(), 204, {}); await sleep(300); };
+  const pair = (one, two, why) => b.js(`(() => { const x = document.getElementById('${one}'), y = document.getElementById('${two}'),
+    w = document.getElementById('${why}');
+    return {off: [x.disabled, y.disabled].join(), why: w && !w.hidden ? w.textContent : '',
+            linked: [x, y].every(c => c.getAttribute('aria-describedby') === '${why}'),
+            seen: !!w && w.getBoundingClientRect().height > 0}; })()`);
+  const borderPair = () => pair("confirm", "save", "save-why");
+  const holds = (s, line) =>s.off === "true,true" && s.why === line && s.linked && s.seen;
+  const nudge = () => b.js(`(() => { const s = document.getElementById('end'), v = s.value;
+    s.value = +v - 1; s.dispatchEvent(new Event('input')); s.value = v; const moved = +s.value;
+    s.value = +v - 1; s.dispatchEvent(new Event('input')); const off = document.getElementById('confirm').disabled &&
+    document.getElementById('save').disabled; s.value = moved; s.dispatchEvent(new Event('input')); return off; })()`);
+
   await b.go(`${demo.base}/scene/d1-s007`);
   check("d1-s007 starts not confirmed", await b.js(`fetch('/scene/d1-s007').then(r => r.text()).then(t => !t.includes('>confirmed<'))`), "");
-  await click(b, "#confirm");
+  await holdSaves();
+  // a failed save: the error as before, and the buttons back as they were
+  await click(b, "#confirm"); await waitHeld(1);
+  const flying = await borderPair();
+  check("while Looks right saves, both buttons are off and say Saving…", holds(flying, "Saving…"), JSON.stringify(flying));
+  await click(b, "#confirm"); await click(b, "#save");
+  for (const id of ["confirm", "save"]) {
+    await b.js(`document.getElementById('${id}').focus(); 0`);
+    await press(b, "Enter"); await press(b, " ");
+  }
+  await sleep(300);
+  check("more clicks and keys while it saves send nothing", posts() === 1, `${posts()} saves sent`);
+  check("a slider moved while it saves re-enables no button", await nudge(), JSON.stringify(await borderPair()));
+  // a move made now would not be in the save, so none can be made: sliders, Set here buttons, and the S and E keys
+  const movers = () => b.js(`[...document.querySelectorAll('#start, #end, [data-set]')].map(c => c.disabled).join()`);
+  const ends = () => b.js("document.getElementById('start').value + ' ' + document.getElementById('end').value");
+  const endsBefore = await ends();
+  await b.js("document.activeElement?.blur(); document.querySelector('video').currentTime += 1; 0");
+  await tap("s"); await tap("e");
+  const frozen = await movers();
+  check("no border can be moved while it saves", !frozen.includes("false") && await ends() === endsBefore,
+        `${frozen}; ${endsBefore} -> ${await ends()}`);
+  for (const p of held.splice(0)) await answer(p, 409, { detail: "invented refusal" });
+  await settled("document.querySelector('#toast.show.error')?.textContent === 'invented refusal'");
+  const failed = await borderPair();
+  check("a failed save shows its error and gives Looks right back, Save off with its own reason",
+        failed.off === "false,true" && failed.why === "No border moved"
+        && await b.js("document.querySelector('#toast.show.error')?.textContent === 'invented refusal'"),
+        JSON.stringify(failed));
+  check("a failed save lets the borders move again", !(await movers()).includes("true"), await movers());
+  // a successful save: the page says so until the queue's page arrives
+  await click(b, "#confirm"); await waitHeld(1);
+  await letGo(held.shift()); await waitHeld(1); // the save went through; now the queue's page is asked for
+  const asked = held[0]?.resourceType;
+  await stayPut();
+  const leaving = await borderPair();
+  check("once saved, the page says Saved, loading… with both buttons off", holds(leaving, "Saved, loading…"),
+        JSON.stringify(leaving));
+  await click(b, "#confirm"); await sleep(300);
+  check("a click while the next page loads sends nothing", posts() === 0, `${posts()} saves sent`);
+  check("a slider moved while the next page loads re-enables no button", await nudge(), JSON.stringify(await borderPair()));
+  for (const p of held.splice(0)) await letGo(p);
+  await b.send("Fetch.disable");
+  check("a saved page asks for the queue", asked === "Document", asked);
+  await b.go(`${demo.base}/`);
   check("Looks right returns to the queue", await b.until("location.pathname === '/'", 5000), await b.js("location.pathname"));
   check("Looks right toasts Confirmed the borders of d1-s007 with Undo",
         await b.until(`document.querySelector('#toast.show')?.textContent.startsWith('Confirmed the borders of d1-s007.')
@@ -368,6 +438,73 @@ try {
   await tap("u");
   check("u on the toast undoes the confirmation", await settled(
         `fetch('/scene/d1-s007').then(r => r.text()).then(t => !t.includes('>confirmed<'))`), "");
+  // Back to a page that was saving: a page kept by the browser (bfcache) comes back with working buttons
+  await b.go(`${demo.base}/scene/d1-s007`);
+  await holdSaves();
+  await click(b, "#confirm"); await waitHeld(1);
+  await answer(held.shift(), 200, { recorded: [] }); await waitHeld(1);
+  await stayPut();
+  await b.js("dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true})); 0");
+  const restored = await borderPair();
+  check("a page restored from the back/forward cache has working buttons",
+        restored.off === "false,true" && restored.why === "No border moved", JSON.stringify(restored));
+  // a queue page that never comes (Esc, a stopped app): the 15 s wait is cut short here
+  const hurry = () => b.js(`(() => { const real = window.setTimeout;
+    window.setTimeout = (f, ms, ...a) => real(f, ms === 15000 ? 600 : ms, ...a); return 0; })()`);
+  await hurry();
+  await click(b, "#confirm"); await waitHeld(1);
+  await answer(held.shift(), 200, { recorded: [] }); await waitHeld(1);
+  await stayPut(); await sleep(900);
+  const stuck = await borderPair();
+  check("when the next page never comes, the buttons come back", stuck.off === "false,true"
+        && stuck.why === "No border moved", JSON.stringify(stuck));
+  // and by the real Back button, whether or not this browser kept the page
+  await click(b, "#confirm"); await waitHeld(1);
+  if (posts()) await answer(held.shift(), 200, { recorded: [] });
+  await waitHeld(1);
+  for (const p of held.splice(0)) await letGo(p);
+  await b.send("Fetch.disable");
+  await settled("location.pathname === '/'");
+  const history = (await b.send("Page.getNavigationHistory")).result;
+  await b.send("Page.navigateToHistoryEntry", { entryId: history.entries[history.currentIndex - 1].id });
+  await settled("location.pathname === '/scene/d1-s007' && document.readyState === 'complete'");
+  const back = await borderPair();
+  check("after the Back button the borders page has working buttons", back.off === "false,true",
+        JSON.stringify(back));
+  // the scene card below saves and leaves the same way
+  await b.go(`${demo.base}/scene/d1-s002`);
+  await holdSaves();
+  const cardPair = () => pair("card-save", "card-accept", "card-why");
+  await click(b, "#card-accept"); await waitHeld(1);
+  const cardFlying = await cardPair();
+  check("while the scene card saves, both its buttons are off and say Saving…", holds(cardFlying, "Saving…"),
+        JSON.stringify(cardFlying));
+  await click(b, "#card-accept"); await click(b, "#card-save"); await sleep(300);
+  check("more clicks on the card while it saves send nothing", posts() === 1, `${posts()} saves sent`);
+  for (const p of held.splice(0)) await answer(p, 409, { detail: "invented refusal" });
+  await settled("!document.getElementById('card-accept').disabled");
+  const cardFailed = await cardPair();
+  check("a failed card save gives its buttons back, with no reason left", cardFailed.off === "false,false"
+        && cardFailed.why === "", JSON.stringify(cardFailed));
+  const cardSaved = async () => {
+    await click(b, "#card-accept"); await waitHeld(1);
+    await answer(held.shift(), 200, { recorded: [] }); await waitHeld(1);
+    await stayPut();
+    return cardPair();
+  };
+  const cardLeaving = await cardSaved();
+  check("once the card is saved, it says Saved, loading… with both buttons off",
+        holds(cardLeaving, "Saved, loading…"), JSON.stringify(cardLeaving));
+  await b.js("dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true})); 0");
+  const cardRestored = await cardPair();
+  check("a restored page's card has working buttons", cardRestored.off === "false,false" && cardRestored.why === "",
+        JSON.stringify(cardRestored));
+  await hurry();
+  await cardSaved(); await sleep(900);
+  const cardStuck = await cardPair();
+  check("when the next page never comes, the card's buttons come back", cardStuck.off === "false,false"
+        && cardStuck.why === "", JSON.stringify(cardStuck));
+  await b.send("Fetch.disable");
   await b.go(`${demo.base}/`);
   const politeness = () => b.js("(t => `${t.getAttribute('role')} ${t.getAttribute('aria-live')}`)(document.getElementById('toast'))");
   check("a notice is a polite status", await politeness() === "status polite", await politeness());
