@@ -13,7 +13,8 @@ The gate answers whether this writer prompt writes well enough, by this judge. C
 question comes back when the prompt changes, not when the chapter does.
 
 ## Decision
-1. **A chapter with score runs of its own answers for itself**, as before, also when its latest run failed.
+1. **A chapter with score runs of its own answers for itself**, as before, also when its latest run failed. Its writer is
+   not compared, also as before: only a borrowed score is tied to the writer.
 2. **A chapter with none borrows the gate of the chapter with the newest score run.** That chapter's gate must pass in
    full: reference, bar, judge version, spot checks and agreement. An older pass elsewhere does not stand in for it.
 3. **Only while the writer is the one scored:** the same model (`sonnet` or local) and the same prompt version. Each run
@@ -23,6 +24,8 @@ question comes back when the prompt changes, not when the chapter does.
 ## Consequences
 - The Pass 2 step works for every new chapter without new score runs.
 - A new prompt version closes the gate for every chapter without its own runs until a chapter is scored again.
+- A local score with a scene too big for one call records two prompt versions, so it counts as `mixed` and is not borrowed.
+- A score file that can't be read, or has the wrong shape, keeps the gate shut and says so.
 - The maintainer still reviews every scene before export.
 
 ## Trade-offs

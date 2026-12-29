@@ -2468,8 +2468,8 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
 - **Chapter 2 (7 scenes, 49 clips):** local notes and Sonnet shot descriptions 49 of 49; Sonnet used 3,421,494 tokens.
   The cast draft took 47.5 s on the desktop: 9 speakers, 2 carried over from chapter 1, 1 rejected.
 - **Failed: Pass 2 would not start** ("reference gate: no score run"). The gate looked only in the chapter's own folder,
-  and a new chapter has no approved scenes to score against. ADR 0149 lets it use chapter 1's score while the writer
-  prompt is the same.
+  and a new chapter has no approved scenes to score against. ADR 0149 lets it use chapter 1's score while the writer's
+  model and prompt are the same.
 - **Failed: one speaker's card came back blank.** The model's label used "nobleman", and two later scenes have a speaker
   called exactly that, so the name guard refused it four times. At temperature 0 a retry gives the same answer; one
   changed word passed.

@@ -113,7 +113,7 @@ def corrected(run: dict) -> dict[str, dict]:
 def run_passed(run: dict) -> bool:
     fixed = corrected(run)
     if not fixed:
-        return bool(run.get("passed"))
+        return run.get("passed") is True
     return all((fixed.get(sid) or s).get("passed") for sid, s in run["scenes"].items())
 
 
@@ -180,13 +180,24 @@ def gate(data: Path, chapter: str, writer: str = "sonnet") -> tuple[bool, str]:
     ok, why = _own_gate(data, other)
     if not ok:
         return False, f"{other}: {why}"
-    scored = (latest_run(data, other) or {}).get("writer") or UNRECORDED_WRITER
+    scored = (latest_run(data, other) or {}).get("writer")
+    if scored is None:
+        scored = UNRECORDED_WRITER
     if scored != f"{writer} {PROMPT}":
         return False, f"{other} was scored with another writer ({scored})"
     return True, f"passed (scored on {other})"
 
 
 def _own_gate(data: Path, chapter: str) -> tuple[bool, str]:
+    """Shut, never a traceback, when a run file is JSON of the wrong shape (one bad file reaches every chapter that
+    borrows it)."""
+    try:
+        return _judged(data, chapter)
+    except (AttributeError, KeyError, TypeError, RecursionError):
+        return False, "a score run is damaged"
+
+
+def _judged(data: Path, chapter: str) -> tuple[bool, str]:
     last = latest_run(data, chapter)
     if last is None:  # gate() only asks about a chapter that has a run file
         return False, "latest run unreadable"
