@@ -40,6 +40,24 @@ CHARS_PER_TOKEN_FLOOR = (
 # 2865 prompt tokens, 4 = 7377, 12 = 19446, a slope of about 1500 per image (the server enlarges small images).
 IMAGE_TOKENS = 1500
 
+# ADR 0151: a line matched this well is real wherever it falls (fleet_review.lines.STRONG); a weaker one outside its
+# scene's borders is left out of the timing. EPS: a time this close to a border is on it (fleet_review.state.EPS).
+STRONG = 0.8
+EPS = 0.0005
+
+
+def timed_lines(ch: "Chapter", s: dict) -> list[dict]:
+    """The lines.json entries pass 2 times scene `s` (a borders.confirmed.json entry) by: every line with a time,
+    less the weak ones that are not wholly inside the borders."""
+
+    def keep(x: dict) -> bool:
+        if x.get("t") is None or x.get("end") is None:
+            return False  # no time to place it at
+        inside = x["t"] >= s["start"] - EPS and x["end"] <= s["end"] + EPS
+        return inside or x.get("score", 1.0) >= STRONG
+
+    return [x for x in ch.lines if x["scene"] == s["scene"] and keep(x)]
+
 
 class ChapterError(Exception):
     """An input the whole chapter needs is missing: no scene runs (spec section 2)."""
@@ -86,6 +104,8 @@ class SceneInput:
     names_sha256: str
     bible_sha256: str
     caps: dict  # the config's length caps the answer is validated against (they decide the checks)
+    # ADR 0151: the input with every line placed, as built before weak lines were left out; None: none was
+    every_line: "SceneInput | None" = None
 
 
 def canonical(obj) -> bytes:
@@ -432,7 +452,10 @@ def scene_shots(data: Path, scene: str, start: float) -> list[dict] | Skip:
     return out
 
 
-def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> SceneInput | Skip:
+def build_scene(
+    ch: Chapter, data: Path, scene: str, cfg: dict, cps: float, *, every_line: bool = False
+) -> SceneInput | Skip:
+    """`every_line`: place the weak lines outside the borders too (ADR 0151), only to recognise an older key."""
     s = next((x for x in ch.scenes if x["scene"] == scene), None)
     if s is None:
         raise ChapterError(f"no scene {scene} in this chapter's borders.confirmed.json")
@@ -445,8 +468,17 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
     if not rows:
         return Skip(scene, f"the script table has no rows for {event}")
     by_order = {r["order"]: r for r in rows}
-    placed = occurrences([{**x, "label": by_order.get(x["order"], {}).get("label")}
-                          for x in ch.lines if x["scene"] == scene])  # fmt: skip
+    mine = [x for x in ch.lines if x["scene"] == scene]
+    all_timed = all(x.get("t") is not None and x.get("end") is not None for x in mine)
+    used = mine if every_line else timed_lines(ch, s)
+    timed = {(x["event"], x["order"]) for x in used}
+    # counted over every line of the scene: the game plays a left-out line too, so it still takes its occurrence
+    placed = [
+        x
+        for x in occurrences([{**x, "label": by_order.get(x["order"], {}).get("label")}
+                              for x in mine])
+        if (x["event"], x["order"]) in timed
+    ]  # fmt: skip
     placed_by = {key_of(x["event"], x["order"]): x for x in placed}
     unplaced = [{"event": event, "order": r["order"], "label": r.get("label")}
                 for r in rows if key_of(event, r["order"]) not in placed_by]  # fmt: skip
@@ -581,8 +613,11 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
         exact=exact_case_forms(ch.names),  # ADR 0086
     )
     caps = {k: v for k, v in cfg.items() if k.endswith(("_brief_cap", "_full_cap"))}
+    older = None
+    if not every_line and all_timed and len(used) < len(mine):
+        older = build_scene(ch, data, scene, cfg, cps, every_line=True)
     return SceneInput(scene, kind, bundle, sk["entries"], checks, flags, sk["firstLineAt"], ch.names_sha256,
-                      ch.bible_sha256, caps)  # fmt: skip
+                      ch.bible_sha256, caps, older)  # fmt: skip
 
 
 def checks_doc(checks: Checks) -> dict:
@@ -600,6 +635,13 @@ def cache_key(inp: SceneInput, digest: str, version: str) -> str:
     return hashlib.sha256(canonical({"bundle": inp.bundle, "skeleton": inp.skeleton, "checks": checks_doc(inp.checks),
                                      "caps": inp.caps, "options": OPTIONS[version],
                                      "model_digest": digest, "prompt_version": version})).hexdigest()  # fmt: skip
+
+
+def current_keys(inp: SceneInput, digest: str, version: str) -> set[str]:
+    """The keys under which a written pass2.json is current: today's, and the one from before weak lines were left
+    out (ADR 0151), so that landing that rule rewrites no scene already written and reviewed."""
+    older = [inp.every_line] if inp.every_line else []
+    return {cache_key(i, digest, version) for i in (inp, *older)}
 
 
 def estimate(version: str, payload: dict, note: str = "", images: int = 0) -> tuple[bool, int, int]:

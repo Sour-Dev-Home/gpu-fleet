@@ -42,8 +42,9 @@
     if (!a) return put("pl-acts", "");
     const cls = a.primary ? "btn p" : "btn";
     const off = a.why ? " disabled aria-describedby=pl-why" : "";
+    const named = a.scene ? `<a href="/scene/${esc(encodeURIComponent(a.scene))}">${esc(a.scene)}</a> ` : "";
     put("pl-acts", a.kind === "open" ? `<a class="${cls}" href="${esc(a.url)}">${esc(a.word)}</a>`
-      : `${a.why ? `<span class="reason" id="pl-why">${esc(a.why)}</span>` : ""}<button class="${cls}" data-do="${a.kind}"${off}>${esc(a.word)}</button>`);
+      : `${a.why ? `<span class="reason" id="pl-why">${named}${esc(a.why)}</span>` : ""}<button class="${cls}" data-do="${a.kind}"${off}>${esc(a.word)}</button>`);
   }
 
   function drawVideos(s) {

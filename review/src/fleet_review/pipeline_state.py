@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import bible, leftovers, listen, pass2review, pass2rules
+from . import bible, leftovers, listen, lostlines, pass2review, pass2rules
 from .export import NOT_CHECKED, _scene_card_for, mod_cards, outdated, seen_blocks
 from .runner import PASS1, SCENE, Runner, _rows, check_chapter
 from .security import inside
@@ -36,6 +36,7 @@ class Fact:
     url: str | None = None
     note: str | None = None
     to_time: tuple[str, ...] = ()  # pass 2: the movie scenes the pipeline may time (ADR 0145)
+    shut: dict | None = None  # pass 2: {"scene", "why"} keeping the step from starting (ADR 0151)
 
     @property
     def complete(self) -> bool:
@@ -365,7 +366,12 @@ def facts(
             return False
         return any(c.based_on == sha and c.target.startswith("pass2") for c in store.history(s))
 
-    out["pass2"] = _sum(flags({s: written(s) for s in told}))
+    done = {s: written(s) for s in told}
+    out["pass2"] = _sum(flags(done))
+    # only what is still to be written: a scene already written keeps its text, so nothing here makes one stale
+    to_write = [v for v in mine if not done.get(v.borders.scene, True)]
+    if to_write:
+        out["pass2"] = replace(out["pass2"], shut=lostlines.shut(data / chapter, to_write))
     if late := [s for s in told if untimed(s)]:
         held = [s for s in late if reviewed_as_is(s)]
         to_time = tuple(s for s in late if s not in held)

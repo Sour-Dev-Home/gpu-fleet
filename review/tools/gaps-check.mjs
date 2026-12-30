@@ -55,6 +55,37 @@ try {
         && await b.js("!!document.querySelector('#toast .undo') && !document.querySelector('[data-bring]')"), await said());
   await click(b, "#toast .undo");
   check("its Undo drops the scene again", await settled("!!document.querySelector('[data-bring]')"), "");
+  // ---- lost lines (ADR 0151): d1-s002 is 12-34 s with strong lines at 14 and 28 s; d1-s001's at 7.5 s ----
+  await b.go(`${demo.base}/scene/d1-s002`);
+  await click(b, "#bring");
+  await settled("!!document.getElementById('save')");
+  const moveTo = (id, t) => b.js(`(() => { document.getElementById('snap').checked = false;
+    const s = document.getElementById('${id}'); s.value = ${t}; s.dispatchEvent(new Event('input')); })()`);
+  const lost = () => b.js(`({notes: [...document.querySelectorAll('#lost .note.conflict')].map(p => p.textContent),
+    save: document.getElementById('save').textContent,
+    looks: document.getElementById('confirm').offsetParent !== null})`);
+  const before = await lost();
+  check("an unmoved page warns about nothing", !before.notes.length && before.save === "Save borders" && before.looks,
+        JSON.stringify(before));
+  await moveTo("start", 15);
+  const cut = await lost();
+  check("a border that cuts off its line says so; Save reads Save anyway",
+        cut.notes.join("|") === "1 line of this scene is cut off, at 0:14." && cut.save === "Save anyway" && !cut.looks,
+        JSON.stringify(cut));
+  await moveTo("start", 7);
+  const took = await lost();
+  check("a border over a neighbour's line says so",
+        took.notes.join("|") === "1 line of d1-s001 is inside these borders, at 0:07.", JSON.stringify(took));
+  await click(b, "#lost a");
+  const at = await b.js("document.getElementById('playhead').textContent");
+  check("its time seeks the video", await settled("document.getElementById('playhead').textContent.startsWith('0:07.5')"), at);
+  await moveTo("start", 12);
+  const back = await lost();
+  check("moving it back takes the warning away", !back.notes.length && back.save === "Save borders" && back.looks,
+        JSON.stringify(back));
+  await moveTo("start", 15);
+  await click(b, "#save");
+  check("one click saves", await toastIs("Saved the borders of d1-s002."), await said());
   check("no script error", thrown.length === 0, thrown.join(" | ") || "none");
 } catch (e) {
   check("harness", false, e.stack);

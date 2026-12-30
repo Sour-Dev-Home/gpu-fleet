@@ -352,6 +352,8 @@ class ChapterRunner:
         if row["status"] not in ("ready", "failed", "stopped"):
             why = {"done": "is already done", "yours": "waits for you"}
             raise NotReady(f"{row['label']} {why.get(row['status'], 'waits for the step before it')}")  # fmt: skip
+        if shut := row["shut"]:
+            raise NotReady(f"{shut['scene']} {shut['why']}" if shut["scene"] else shut["why"])
         cfg = load_config(self.data, self.env) if step == "pass1" else None
         saved = self._saved(chapter).get(step)
         dead = saved.get("dead") if isinstance(saved, dict) else None
@@ -622,6 +624,8 @@ class ChapterRunner:
                 row |= {"status": "ready", "message": fact.note or "The last run left some out."}
             else:
                 row |= {"status": "ready"}
+            # ADR 0151: it could start but for this; the reason line beside Start says it and links the scene
+            row["shut"] = fact.shut if row["status"] in ("ready", "failed", "stopped") else None
             open_ = open_ and row["status"] == "done"
             rows.append(row)
         busy = None

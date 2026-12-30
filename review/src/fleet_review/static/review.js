@@ -144,6 +144,34 @@ function borders() {
   // Unsaved: a slider differs from what the database holds (sec.dataset, updated on save).
   const dirty = () => BordersPlan.state({ start: +sliders.start.value, end: +sliders.end.value,
     savedStart: +sec.dataset.start, savedEnd: +sec.dataset.end, last }).dirty;
+  // Lost lines (ADR 0151): facts in red while a border is moved, and Save says what it now does. One click still saves.
+  const lostBox = document.getElementById("lost"), lines = JSON.parse(sec.dataset.lines || "[]");
+  let lostShown = "";
+  function showLost(st) {
+    if (!lostBox) return;
+    const found = !st.dirty || st.bad ? [] : BordersPlan.lost(lines, sec.dataset.scene,
+      { start: +sec.dataset.start, end: +sec.dataset.end }, { start: +sliders.start.value, end: +sliders.end.value });
+    save.textContent = found.length ? "Save anyway" : "Save borders";
+    confirm.hidden = found.length > 0; // it would save the same move, under a word that does not say so
+    const key = JSON.stringify(found);
+    if (key === lostShown) return; // a drag fires often: the live region speaks only on a change
+    lostShown = key;
+    lostBox.replaceChildren(...found.map(f => {
+      const p = document.createElement("p"), b = document.createElement("b"), [head, rest] = BordersPlan.lostSays(f);
+      p.className = "note conflict";
+      b.textContent = head;
+      p.append(b, rest);
+      f.at.forEach((t, i) => {
+        const a = document.createElement("a");
+        a.href = "#video";
+        a.textContent = BordersPlan.clock(t).slice(0, -3);
+        a.addEventListener("click", e => { e.preventDefault(); video.currentTime = Math.min(to, Math.max(from, t)) - from; });
+        p.append(i === 0 ? "" : i === f.at.length - 1 ? " and " : ", ", a);
+      });
+      p.append(".");
+      return p;
+    }));
+  }
   function show() {
     for (const n of ["start", "end"]) {
       const t = +sliders[n].value;
@@ -183,6 +211,7 @@ function borders() {
       // The one primary action follows the state: Looks right until a border moves, then Save keeps the move.
       save.classList.toggle("p", st.dirty); confirm.classList.toggle("p", !st.dirty);
       dirtyNote.hidden = !!busy || !st.dirty || st.bad;
+      showLost(st);
     }
     // a move made while busy would not be in the save: nothing moves until it is over, for the same reason
     const held = [sliders.start, sliders.end, ...document.querySelectorAll("[data-set]")];

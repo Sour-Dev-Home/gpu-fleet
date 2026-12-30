@@ -25,6 +25,7 @@ from . import (
     editor,
     leftovers,
     listen,
+    lostlines,
     namecands,
     names,
     pages,
@@ -678,7 +679,7 @@ def create_app(
     def scene_page(scene: str, widen: int = 0, at: float | None = None):
         if at is not None and not isfinite(at):
             raise HTTPException(400, "at must be a finite number of seconds")
-        _, view, ds = view_of(scene, dropped_ok=True)
+        scenes, view, ds = view_of(scene, dropped_ok=True)
         if view.borders.dropped:
             return pages.scene_page(view, None, bool(widen), at)
         d = ds.get(scene)
@@ -693,7 +694,16 @@ def create_app(
             bool(widen),
             at,
             runs=runs,
+            lines=strong_lines_of(scenes, view.borders.chapter),
         )
+
+    def strong_lines_of(scenes, chapter: str) -> list[dict] | None:
+        """ADR 0151: the chapter's strong lines, a dropped scene's left out; None when they cannot be read."""
+        lines = lostlines.strong_lines(chapter_dirs(data, scenes)[chapter])
+        if lines is None:
+            return None
+        gone = {s.scene for s in all_scenes() if s.dropped}
+        return [x for x in lines if x["scene"] not in gone]
 
     @app.get("/scene/{scene}/listen", response_class=HTMLResponse)
     def listen_page(scene: str):

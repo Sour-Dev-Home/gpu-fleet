@@ -2525,3 +2525,13 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   the button. The server tests passed; only the browser check, which clicks by position, saw it.
 - **Concept: a soft delete is a fact every reader must honour.** The row itself took a few lines. The work was the
   readers: names and the story bible also had to learn that a scene can be there and not be described.
+
+## 2026-12-30: a border that loses a line says so (ADR 0151)
+
+- **Built:** red notes while a border moves, "Save anyway", a shut Pass 2 step that names the scene, and weak lines
+  outside the borders kept out of Pass 2's timing.
+- **Failed on the way: the filter alone would have rewritten finished work.** Pass 2's cache key is a hash of what it
+  sends. Leaving a line out changed it, so a reviewed scene would have been asked again and its review marked stale.
+  The test that showed it came first; a current file is now recognised under either key.
+- **Concept: a content-addressed cache makes every input rule a migration.** Change how the input is built and every
+  old entry misses, unless the old key is still accepted.

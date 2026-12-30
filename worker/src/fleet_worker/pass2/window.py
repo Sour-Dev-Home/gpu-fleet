@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import config
 from . import run as runner
-from .bundle import SceneInput, Skip, cache_key, estimate
+from .bundle import SceneInput, Skip, cache_key, current_keys, estimate
 from .rules import PROPOSES, check_skeleton, validate_answer
 
 START_TYPES = {"card", "orientation"}
@@ -236,7 +236,8 @@ def run_split(
     key = cache_key(inp, digest, config.WINDOW_PROMPT)
     if out_path.is_file():
         try:
-            if json.loads(out_path.read_text(encoding="utf-8")).get("key") == key:
+            old = json.loads(out_path.read_text(encoding="utf-8")).get("key")
+            if old in current_keys(inp, digest, config.WINDOW_PROMPT):
                 runner.drop_failed(
                     out_path
                 )  # the scene is written and current: an older failed answer is stale

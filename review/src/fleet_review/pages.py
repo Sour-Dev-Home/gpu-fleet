@@ -135,8 +135,10 @@ def frame(
     how: str = "",
     muted_summary: bool = False,
     fact: str = "",
+    notes: str = "",
 ) -> str:
-    """The shared page layout (ADR 0083): a header (kicker, title, status pill and summary, the page's one primary
+    """`notes`: HTML between the header and the fold (ADR 0151's lost lines).
+    The shared page layout (ADR 0083): a header (kicker, title, status pill and summary, the page's one primary
     action and why), then the work area and the rail. kicker/title/summary/primary_why are plain text (escaped);
     primary/work/rail are HTML built by the caller. why_id gives the why an id, for the primary's aria-describedby.
     how is the page's optional "How this works" fold, HTML built by the caller. muted_summary renders the summary
@@ -165,7 +167,7 @@ def frame(
     fold_how = (
         f"<details class=how><summary>How this page works</summary>{how}</details>" if how else ""
     )
-    return f"{head}{fold_how}<div class='{cols}'><div class=work>{work}</div>{side}</div>"
+    return f"{head}{notes}{fold_how}<div class='{cols}'><div class=work>{work}</div>{side}</div>"
 
 
 _PILL_OF = {"new": "todo", "done": "ok", "conflict": "bad", "stale": "stale"}
@@ -623,9 +625,11 @@ def scene_page(
     widen: bool,
     at: float | None = None,
     runs: str = "",
+    lines: list[dict] | None = None,
 ) -> str:
     """The borders page; `runs` is run_section's HTML for a confirmed scene (ADR 0069), under the border editor.
-    A dropped scene (ADR 0150) is "not described": nothing to save, Bring back only."""
+    A dropped scene (ADR 0150) is "not described": nothing to save, Bring back only. `lines` are the chapter's
+    strong lines (ADR 0151, lostlines.strong_lines; None: unreadable); review.js warns while a border moves."""
     s = view.borders
     lo, hi = window(view, widen)
     # The preview is cut from a proxy on a 0.5 s keyframe grid, so its t=0 is the window start snapped
@@ -683,13 +687,25 @@ def scene_page(
             "<button id=bring class='btn p'>Bring back</button>"
             "<span id=save-why class=reason>Bring it back to move its borders.</span>"  # rule 3
         )
+    # its own lines wherever they are, and others' only where a border on this page could reach
+    near = [
+        [x["scene"], x["t"], x["end"], x["key"]]
+        for x in (lines or [])
+        if x["scene"] == s.scene or (x["end"] > lo and x["t"] < hi)
+    ]
+    lost = ""
+    if not s.dropped:
+        lost = "<div id=lost aria-live=polite></div>"
+        if lines is None:
+            lost += "<p class='note conflict'>lines.json cannot be read: lost lines are not checked.</p>"
     # ?at= (the chapter view's "Open scene at this moment"): clamped into the preview's window
     at_attr = f"data-at='{min(hi, max(lo, at)):.3f}' " if at is not None else ""
     borders = (
         f"<section id=borders data-scene='{esc(s.scene)}' data-start='{view.start.value:.3f}' "
         f"data-end='{view.end.value:.3f}' data-from='{lo:.3f}' data-to='{hi:.3f}' {at_attr}"
         f"data-machine-start='{s.start:.3f}' data-machine-end='{s.end:.3f}' "
-        f"data-ticks='{esc(json.dumps(ticks))}'{' data-dropped' if s.dropped else ''}>"
+        f"data-ticks='{esc(json.dumps(ticks))}' data-lines='{esc(json.dumps(near))}'"
+        f"{' data-dropped' if s.dropped else ''}>"
         f"{''.join(notes)}{stage}"
         "<span id=status class=sr-only></span></section>"
     )
@@ -701,6 +717,7 @@ def scene_page(
             status=state,
             summary=summary,
             primary=primary,
+            notes=lost,
             work=borders + runs + (_card(s.scene, card) if card else ""),
             rail=rail,
             how=how,
