@@ -11,7 +11,7 @@ Chapter `ch3` (event series `e03`) needed a lot of hand work after the scene fin
 
 | # | What went wrong | Measured on 2026-12-30 |
 |---|---|---|
-| 1 | Real scenes were listed at the wrong time, looked worthless there, and were removed | `e03_007_002m`: 30 of its lines match speech at 0:58:59-1:00:32. `e03_016_012m`: 15 lines at 1:34:53-1:35:48. `e03_016_003m`: 12 lines at 1:47:36-1:48:18. All three had been removed |
+| 1 | Real scenes were listed at the wrong time, looked worthless there, and were removed | `e03_007_002m`: 16 of its 22 lines match speech at 0:58:59-1:00:32. `e03_016_012m`: 7 of 8 at 1:34:53-1:35:48. `e03_016_003m`: 9 of 9 at 1:47:36-1:48:18. All three had been removed |
 | 2 | A saved border hid lines without a word | `ch3-s003` was saved over all 14 heard lines of `ch3-s004` |
 | 3 | Transcription failed in silence | 35 stretches, about 75 minutes of the 22-hour video; five of them in `e03` |
 | 4 | There is no way to drop a scene in the app | 14 scenes removed by script, each with a backup and a copy test |
@@ -39,8 +39,9 @@ of learning it picked up the box again. It is not used here. Any later picture c
 After the scene finder runs, and again when the borders change, compare the speech **no scene covers** with every line of
 the chapter's own event series, in any order. The finder expects events in story order; the three scenes above are not.
 
-- A **suggestion** needs at least 3 different lines of one event, each a match of 0.8 or better, in the event's own order,
-  with no more than 60 s between neighbours. One or two lines are never enough: single matches pointed at unrelated events.
+- A **suggestion** needs at least 3 different lines of one event, each a match of 0.8 or better, mostly in the event's own
+  order (one stray in 30 was seen), with no more than 60 s between neighbours. Count lines, not pieces of speech: one line
+  is often heard as several pieces. One or two lines are never enough: single matches pointed at unrelated events.
 - If the event is already listed, the suggestion says where it is now and offers **Move it here**. If it was dropped or
   never placed, it offers **Add it here**. Both keep the event id, so the mod can play the result.
 - Moving or adding also replaces that scene's line times. Old ones would put the silences in the wrong place.
