@@ -60,6 +60,16 @@ def _last_edge_before(t: float, window: float, edges: EdgesFn) -> tuple[float, s
     return max(cands) if cands else None
 
 
+def around(first: float, last_end: float, edges: EdgesFn) -> tuple[float, float]:
+    """The last fade or cut before the first heard line and the first after the last one, each within
+    FALLBACK_WINDOW; the line's own time where there is none (ADR 0153: a place found by its speech alone)."""
+    hit = _last_edge_before(first, FALLBACK_WINDOW, edges)
+    e = edges(last_end, last_end + FALLBACK_WINDOW)
+    fades = sorted(b for b, _ in e.blacks if b >= last_end)
+    cuts = sorted(c for c in e.cuts if c >= last_end)
+    return hit[0] if hit else first, (fades or cuts or [last_end])[0]
+
+
 def place(scene: Scene, matches: list[Match], cal: Calibration, edges: EdgesFn) -> dict | None:
     if not matches:
         return None

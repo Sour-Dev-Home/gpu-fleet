@@ -3,6 +3,8 @@ rewrite them while the app runs."""
 
 import dataclasses
 import datetime
+import hashlib
+import re
 import threading
 from contextlib import asynccontextmanager
 from math import isfinite
@@ -26,6 +28,7 @@ from . import (
     leftovers,
     listen,
     lostlines,
+    missed,
     namecands,
     names,
     pages,
@@ -44,6 +47,7 @@ from .runner import PASS1, AlreadyRunning, ConfigError, RequeueFailed, Runner, c
 from .security import inside, install_guard
 from .sources import (
     DROP,
+    PLACE,
     SourceError,
     border_sha,
     canonical_sha,
@@ -51,10 +55,13 @@ from .sources import (
     load_card_draft,
     load_scenes,
     mark_dropped,
+    place_entry,
     validate_card,
+    write_moved,
 )
 from .state import (
     EPS,
+    PLACED,
     STAGES,
     Progress,
     QueueItem,
@@ -155,6 +162,17 @@ def decision_for(lo, scenes, views, lines: list[dict] | None, has_table: bool) -
         spoken=_spoken(lo, scenes, lines),
         has_table=has_table,
     )
+
+
+def span_inside(lo, start, end) -> tuple[float, float]:
+    """A start and end a request chose inside the leftover, or a 400."""
+    try:
+        start, end = round(float(start), 3), round(float(end), 3)
+    except (TypeError, ValueError) as e:
+        raise HTTPException(400, "start and end are seconds") from e
+    if not (isfinite(start) and isfinite(end) and lo.start - EPS <= start < end <= lo.end + EPS):
+        raise HTTPException(400, "start and end must stay inside the leftover, start before end")
+    return start, end
 
 
 def proxy_jobs(data: Path, store: Store) -> list[tuple[Path, str, tuple[float, float]]]:
@@ -768,6 +786,8 @@ def create_app(
             if d.chapter == chapter and d.scene not in views
             and any(s.scene == d.scene and s.dropped for s in all_scenes())
         ]  # fmt: skip
+        offered = missed_in(chapter, scenes, views, found)
+        first_found = next((x.url for x in found if x.address in offered), None)
         return pages.chapter_page(
             chapter,
             table is not None,
@@ -778,6 +798,7 @@ def create_app(
             first=first,
             runs_steps=runner is not None,
             dropped=sorted(gone, key=lambda g: g[1]),
+            found=(sum(len(x) for x in offered.values()), first_found),
         )
 
     @app.get("/history/{scene}", response_class=HTMLResponse)
@@ -864,8 +885,9 @@ def create_app(
             if name is not None and name in views
             for t in views[name].borders.cuts
         ]
+        offered = missed_in(chapter, scenes, views, found).get(lo.address, [])
         return pages.leftover_page(
-            decision_of(lo, scenes, views), cuts, [x for x in found if x != lo]
+            decision_of(lo, scenes, views), cuts, [x for x in found if x != lo], offered
         )
 
     @app.get("/media/leftover/{chapter}/{span}/preview")
@@ -900,12 +922,14 @@ def create_app(
     @app.post("/api/leftover/{chapter}/{span}")
     def leftover_action(chapter: str, span: str, body: dict):
         action = body.get("action")
-        if action not in ("before", "after", "scene", "skip"):
-            raise HTTPException(400, "action must be before, after, scene or skip")
+        if action not in ("before", "after", "scene", "skip", "found"):
+            raise HTTPException(400, "action must be before, after, scene, skip or found")
         if body.get("reason") is not None and not isinstance(body.get("reason"), str):
             raise HTTPException(400, "reason is text")
         with LEFTOVER_LOCK:  # the check and the rows are one step
             scenes, views, _, lo = leftover_of(chapter, span)
+            if action == "found":
+                return place_scene(chapter, lo, scenes, views, body)
             n = leftovers.secs(lo.seconds)
             if action in ("before", "after"):
                 name = lo.before if action == "before" else lo.after
@@ -944,17 +968,7 @@ def create_app(
                     reason=body.get("reason") or "nothing to describe here",
                 )
                 return {"recorded": [c.id], "said": f"Marked {n} s as nothing to describe."}
-            try:
-                start = round(float(body.get("start", lo.start)), 3)
-                end = round(float(body.get("end", lo.end)), 3)
-            except (TypeError, ValueError) as e:
-                raise HTTPException(400, "start and end are seconds") from e
-            if not (
-                isfinite(start) and isfinite(end) and lo.start - EPS <= start < end <= lo.end + EPS
-            ):
-                raise HTTPException(
-                    400, "start and end must stay inside the leftover, start before end"
-                )
+            start, end = span_inside(lo, body.get("start", lo.start), body.get("end", lo.end))
             entry = {"scene": new, "event": "", "kind": "leftover", "start": start, "end": end}
             rows = [
                 store.add(
@@ -1090,9 +1104,91 @@ def create_app(
         )
         return {"recorded": [c.id]}
 
+    def mirror_moved(chapter: str) -> None:
+        folder = chapter_dirs(data, all_scenes()).get(chapter)
+        if folder is not None:
+            write_moved(folder, store)
+
+    def missed_in(chapter: str, scenes, views, gaps) -> dict[str, list[missed.Suggestion]]:
+        """ADR 0153: the missed scenes to offer on the chapter's leftovers `gaps`, by address. {} when the chapter
+        has no missed.json, or a file it is checked against cannot be read."""
+        folder = chapter_dirs(data, scenes).get(chapter)
+        if folder is None or not gaps:
+            return {}
+        sha = next(s.source_sha256 for s in scenes if s.chapter == chapter)
+        found = missed.read(folder, sha)
+        if not found:
+            return {}
+        try:
+            lines = load_run(folder, sha).lines or []
+        except SourceError:
+            return {}  # without the line times a well-placed scene cannot be told
+        listed = {
+            v.borders.event: v
+            for v in views.values()
+            if v.borders.chapter == chapter and v.borders.event
+        }
+        gone = {
+            d.event: d.scene
+            for d in drops(store).values()
+            if d.chapter == chapter and d.scene not in views and d.event not in listed
+        }
+        return missed.suggestions(found, listed, gone, gaps, lines)
+
+    def next_placed_id(chapter: str) -> str:
+        """A new id no scene and no place row, a reverted one included, ever had; the segmenter counts -s only."""
+        pat = re.compile(rf"{re.escape(chapter)}-m(\d{{3,}})")
+        used = [c.scene for c in store.history() if c.target == PLACE]
+        used += [s.scene for s in all_scenes()]
+        n = max((int(m.group(1)) for x in used if (m := pat.fullmatch(x))), default=0)
+        return f"{chapter}-m{n + 1:03d}"
+
+    def place_scene(chapter: str, lo, scenes, views, body: dict) -> dict:
+        """ "Move it here", "Bring it back here", "Add it here" (ADR 0153): one place row and the two border
+        confirmations on it, in one transaction, so the toast's Undo restores the state exactly."""
+        gaps = leftovers.find(chapter, scenes, views, store)
+        offered = missed_in(chapter, scenes, views, gaps).get(lo.address, [])
+        s = next((x for x in offered if x.event == body.get("event")), None)
+        if s is None:
+            raise HTTPException(409, "this scene is not offered here any more: reload")
+        start, end = span_inside(lo, body.get("start", s.start), body.get("end", s.end))
+        scene = s.scene or next_placed_id(chapter)
+        was = None
+        if s.action == "move":
+            was = [views[scene].start.value, views[scene].end.value]
+        elif s.action == "back":
+            was = [drops(store)[scene].start, drops(store)[scene].end]
+        sha = next(x.source_sha256 for x in scenes if x.chapter == chapter)
+        card = data / scene / "pass2.json"
+        described = hashlib.sha256(card.read_bytes()).hexdigest() if card.is_file() else None
+        value = {"chapter": chapter, "event": s.event, "kind": s.kind, "start": start, "end": end,
+                 "was": was, "lines": list(s.lines), "described": described}  # fmt: skip
+        based_on = border_sha(place_entry(scene, s.event, s.kind, start, end))
+        by = {"scene": scene, "producer": "fleet-review"}
+        put = {**by, "target": PLACE, "kind": "set", "value": value, "based_on": sha}
+        confirms = [
+            {**by, "target": f"border.{k}", "kind": "confirm", "value": v, "based_on": based_on,
+             "reason": PLACED}
+            for k, v in (("start", start), ("end", end))
+        ]  # fmt: skip
+        rows = store.add_many([put, *confirms])
+        mirror_moved(chapter)
+        at = leftovers.clock(start)
+        said = {
+            "move": f"{scene} moved to {at}.",
+            "back": f"{scene} is back, at {at}.",
+            "add": f"Added {scene} at {at}.",
+        }[s.action]
+        if described:
+            said += " It was described at its old place: describe it again."
+        return {"recorded": [c.id for c in rows], "said": said}
+
     def mirror_places_after(row) -> None:
         """A place click or a bible card that a revert or its undo changed: bible.places.json follows (ADR 0080),
-        only for the draft the row was made on."""
+        only for the draft the row was made on. A move (ADR 0153): lines.moved.json follows."""
+        if row.target == PLACE:
+            mirror_moved(row.value["chapter"])
+            return
         if row.target not in (bible.PLACE, bible.TARGET):
             return
         folder = chapter_dirs(data, state()[0]).get(row.scene)
@@ -1782,13 +1878,16 @@ def create_app(
             for r in rows or []
             if isinstance(r.get("text"), str)
         }
+        gaps = leftovers.find(chapter, scenes, views, store)
+        offered = missed_in(chapter, scenes, views, gaps)
         return chapter_payload(
             chapter,
             mine,
             items,
             run,
             choices.marks(store, chapter),
-            leftovers=leftovers.find(chapter, scenes, views, store),
+            leftovers=gaps,
+            heard={address: [s.name for s in x] for address, x in offered.items()},
             skipped=[
                 s for s in leftovers.stretches(store) if s.chapter == chapter and s.as_ == "skip"
             ]

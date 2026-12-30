@@ -12,6 +12,7 @@ from .table import SegmentError
 FPS_CHOICES = (30.0, 60.0)
 MAX_RESIDUAL = 0.5
 MAX_DELAY = 1.0
+ANCHOR_SLACK = 5.0  # a first line may be heard this long before its scene's confirmed start
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,10 @@ def samples_from(
             ),
             None,
         )
-        if anchor is not None:
+        # A scene moved to where its speech is (ADR 0153) plays out of story order, so the story-order alignment
+        # has its line elsewhere: that is no sample of the EVT offset.
+        if anchor is not None and (
+            c["start"] - ANCHOR_SLACK <= anchor.start <= c.get("end", float("inf"))
+        ):
             out.append(Sample(c["scene"], anchor.start, anchor.line.frame, float(c["start"])))
     return out

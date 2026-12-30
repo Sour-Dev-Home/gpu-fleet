@@ -194,7 +194,8 @@ async function chapterView() {
     const st = el("span", "st");
     if (w) st.append(pill(w));
     open.append(mark, el("span", "t", range(it.start, it.end)),
-                el("span", "id", it.kind === "leftover" ? "leftover, in no scene yet" : it.key), st);
+                el("span", "id", it.kind !== "leftover" ? it.key : it.ref.heard
+                  ? `leftover, ${it.ref.heard.join(" and ")} heard here` : "leftover, in no scene yet"), st);
     open.addEventListener("click", () => choose(it, "click"));
     li.append(open);
     if (it.kind === "scene") {

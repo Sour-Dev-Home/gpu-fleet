@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 
+from . import missed
 from .align import GOOD, Match, align
 from .borders import (
     ALIGNED_SHARE,
@@ -334,6 +335,13 @@ def run(job: Job, tools: Tools, plot: bool = False) -> dict:
             }
         ),
     )
+    # ADR 0153: every place each event is heard, for fleet-review to offer the ones no scene covers. Last, and a
+    # failure is only a note: the borders above are written already.
+    try:
+        heard = missed.cached(job.data / "transcript", cache_key(sha, job.model))
+        missed.save(chapter_dir, missed.document(job.chapter, sha, scenes, heard, edges))
+    except SegmentError as e:
+        notes.append(f"missed scenes not searched: {e}")
     if plot:
         write_atomic(chapter_dir / "alignment.svg", svg(entries, matches))
     not_found = [

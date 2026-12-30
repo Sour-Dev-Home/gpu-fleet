@@ -4,7 +4,7 @@ import math
 import re
 from dataclasses import dataclass
 
-from .sources import drops
+from .sources import drops, places
 from .state import EPS
 from .store import Correction, Store
 
@@ -97,6 +97,8 @@ def extent(chapter, scenes, views, store=None):
     spans = [(min(v.borders.start, v.start.value), max(v.borders.end, v.end.value)) for v in vs]
     if store is not None:
         spans += _dropped(chapter, views, store)
+        # where a moved scene was is part of the chapter still (ADR 0153): a leftover, not gone
+        spans += [p.was for p in places(store) if p.chapter == chapter and p.was]
     return min(a for a, _ in spans), max(b for _, b in spans)
 
 
