@@ -156,7 +156,7 @@ updated to point to it.
 | [0149](0149-a-chapter-without-a-score-run-uses-the-scored-chapters-gate.md) | A chapter with no score run of its own uses the newest scored chapter's reference gate, while the writer (model and prompt) is the one scored there (amends 0134) | Accepted |
 | [0150](0150-dont-describe-a-scene.md) | "Don't describe" drops a scene with one correction row: it leaves the queue, export and Pass 2, its time counts as skipped, and Undo or Bring back restores it (amends 0090) | Accepted (2026-12-30) |
 | [0151](0151-lost-lines-warn-and-shut-pass-2.md) | A border that loses a strong line (0.8 or better) is warned about before the save and shuts Pass 2 for scenes still to write; weak lines outside stay out of the timing, and nothing already written changes | Accepted (2026-12-30) |
-The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
+| [0152](0152-a-collapsed-transcript-stretch-is-transcribed-again.md) | A collapsed stretch of the transcript (over 40 s, under 0.2 words a second) is transcribed again in 28 s pieces and replaced in the cache when that finds more words, else marked quiet (amends 0048) | Accepted (2026-12-30) |The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
 Template: Status, Date, Context, Decision, Consequences, Trade-offs (a table: Chosen, Rejected, What we give up,
 Revisit when), Alternatives considered. Keep each one to a page. The decision map (`docs/decision-map.html`) is
