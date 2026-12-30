@@ -70,6 +70,8 @@ class Chapter:
     leftovers: list[str] = field(default_factory=list)
     # ADR 0075: (chapter, entities) of every earlier chapter's confirmed bible, the nearest chapter last
     earlier: list[tuple[str, list[dict]]] = field(default_factory=list)
+    # ADR 0150 "Don't describe": scene ids borders.confirmed.json lists as dropped; no card is written for them
+    dropped: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -279,7 +281,9 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
         raise ChapterError(
             "no borders.confirmed.json: confirm the scenes and run fleet-review export"
         )
-    every = sorted(json.loads(raw)["scenes"], key=lambda s: s["start"])
+    doc = json.loads(raw)
+    every = sorted(doc["scenes"], key=lambda s: s["start"])
+    dropped = frozenset(d["id"] for d in doc.get("dropped", []))
     if any(s.get("kind") not in ("evt", "movie", "leftover") for s in every):
         raise ChapterError(
             "borders.confirmed.json has a scene with no kind: run fleet-review export again"
@@ -335,6 +339,7 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
         choices=_doc(choices_raw, "choices.json", "scenes") if choices_raw is not None else {},
         leftovers=[s["scene"] for s in every if s["kind"] == "leftover"],
         earlier=_earlier(data, chapter),
+        dropped=dropped,
     )
 
 
@@ -518,7 +523,7 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
         model_entries.append(m)
 
     def first_entry(b: dict) -> str | None:
-        holding = [e for e in sk["entries"] if b["first"]["shot"] in e["shots"]]
+        holding = [e for e in sk["entries"] if first_of(b)["shot"] in e["shots"]]
         return min(holding, key=lambda e: e["seq"])["id"] if holding else None
 
     def via(b: dict) -> str:
@@ -534,7 +539,17 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
         kinds = {a.get("via", "spoken") for a in b["appearances"] if a["scene"] == scene}
         return "spoken" if "spoken" in kinds else "seen"
 
-    new = {b["id"] for b in here if b["first"]["scene"] == scene and not introduced(ch, b)}
+    def first_of(b: dict) -> dict:
+        """The card's first appearance the player is told about: one in a dropped scene (ADR 0150) is not."""
+        if b["first"]["scene"] not in ch.dropped:
+            return b["first"]
+        kept = [a for a in b["appearances"] if a["scene"] not in ch.dropped]
+        if not kept:
+            return b["first"]
+        a = min(kept, key=lambda a: order.index(a["scene"]) if a["scene"] in order else len(order))
+        return {"scene": a["scene"], "shot": min(a["shots"])}
+
+    new = {b["id"] for b in here if first_of(b)["scene"] == scene and not introduced(ch, b)}
     bible = [{"id": b["id"], "label": b["label"], "full": b["full"], "first_here": b["id"] in new,
               "first_entry": first_entry(b) if b["id"] in new else None, "via": via(b),
               "shots": sorted({n for a in b["appearances"] if a["scene"] == scene for n in a["shots"]})}

@@ -4,6 +4,7 @@ import math
 import re
 from dataclasses import dataclass
 
+from .sources import drops
 from .state import EPS
 from .store import Correction, Store
 
@@ -79,13 +80,24 @@ def _chapter_scenes(chapter, scenes, views):
     return [views[s.scene] for s in scenes if s.chapter == chapter and s.scene in views]
 
 
-def extent(chapter, scenes, views):
+def _dropped(chapter, views, store) -> list[tuple[float, float]]:
+    """The time of the chapter's dropped scenes (ADR 0150): skipped, not a leftover. From the drop row, so it holds
+    after a re-run removes the scene; a row whose id is a live scene again no longer applies."""
+    return [
+        (d.start, d.end)
+        for d in drops(store).values()
+        if d.chapter == chapter and d.scene not in views
+    ]
+
+
+def extent(chapter, scenes, views, store=None):
     vs = _chapter_scenes(chapter, scenes, views)
     if not vs:
         return None
-    lo = min(min(v.borders.start, v.start.value) for v in vs)
-    hi = max(max(v.borders.end, v.end.value) for v in vs)
-    return lo, hi
+    spans = [(min(v.borders.start, v.start.value), max(v.borders.end, v.end.value)) for v in vs]
+    if store is not None:
+        spans += _dropped(chapter, views, store)
+    return min(a for a, _ in spans), max(b for _, b in spans)
 
 
 def _merged(intervals):
@@ -99,11 +111,11 @@ def _merged(intervals):
 
 
 def find(chapter, scenes, views, store) -> list[Leftover]:
-    ext = extent(chapter, scenes, views)
+    ext = extent(chapter, scenes, views, store)
     if ext is None:
         return []
     vs = _chapter_scenes(chapter, scenes, views)
-    covered = [(v.start.value, v.end.value) for v in vs]
+    covered = [(v.start.value, v.end.value) for v in vs] + _dropped(chapter, views, store)
     covered += [
         (s.start, s.end) for s in stretches(store) if s.chapter == chapter and s.as_ == "skip"
     ]
@@ -129,7 +141,7 @@ def all_leftovers(scenes, views, store):
 
 
 def coverage(chapter, scenes, views, store) -> int:
-    ext = extent(chapter, scenes, views)
+    ext = extent(chapter, scenes, views, store)
     if ext is None or ext[1] <= ext[0]:
         return 100
     left = sum(x.seconds for x in find(chapter, scenes, views, store))

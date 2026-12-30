@@ -2516,3 +2516,12 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   passed, 5 rounds each. The first version of the test took 85 s to fail, because it kept knocking on a closed port.
 - **Concept: alive is not the same as reachable.** A process check said the app was up. Only asking it for a page showed
   the truth, which is why health checks make a request.
+
+## 2026-12-30: a scene can be marked "Don't describe" (ADR 0150)
+
+- **Built:** one button on the scene page. The scene leaves the queue, export and Pass 2; Undo or Bring back restores
+  it. Before, 14 scenes had been removed by script, each with a backup and a copy test.
+- **Failed on the way: Bring back could not be clicked.** The list row's link stretches over the whole row and covered
+  the button. The server tests passed; only the browser check, which clicks by position, saw it.
+- **Concept: a soft delete is a fact every reader must honour.** The row itself took a few lines. The work was the
+  readers: names and the story bible also had to learn that a scene can be there and not be described.

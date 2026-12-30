@@ -138,6 +138,9 @@ function borders() {
   const range = document.getElementById("range"), save = document.getElementById("save");
   const confirm = document.getElementById("confirm");
   const dirtyNote = document.getElementById("dirty"), saveWhy = document.getElementById("save-why");
+  const dropButton = document.getElementById("drop");
+  // a dropped scene (ADR 0150) has no Save: its borders are held still, and the server's line says why
+  const locked = sec.dataset.dropped === undefined ? "" : saveWhy.textContent;
   // Unsaved: a slider differs from what the database holds (sec.dataset, updated on save).
   const dirty = () => BordersPlan.state({ start: +sliders.start.value, end: +sliders.end.value,
     savedStart: +sec.dataset.start, savedEnd: +sec.dataset.end, last }).dirty;
@@ -170,26 +173,46 @@ function borders() {
       return;
     }
     // busy (a save in flight, or the next page loading) turns both off, whatever the sliders say
-    save.disabled = !!busy || !st.dirty || st.bad; confirm.disabled = !!busy || st.bad;
-    // rule 3 (ADR 0091): Save's reason, shown only while it is disabled (emptied too: a hidden line still describes)
-    saveWhy.hidden = !save.disabled; saveWhy.textContent = busy || (save.disabled ? st.why : "");
-    // Looks right is disabled only while busy or the pair is wrong: then the same line is its reason
-    if (confirm.disabled) confirm.setAttribute("aria-describedby", "save-why");
-    else confirm.removeAttribute("aria-describedby");
-    // The one primary action follows the state: Looks right until a border moves, then Save keeps the move.
-    save.classList.toggle("p", st.dirty); confirm.classList.toggle("p", !st.dirty);
-    dirtyNote.hidden = !!busy || !st.dirty || st.bad;
+    if (!locked) {
+      save.disabled = !!busy || !st.dirty || st.bad; confirm.disabled = !!busy || st.bad;
+      // rule 3 (ADR 0091): Save's reason, shown only while it is disabled (emptied too: a hidden line still describes)
+      saveWhy.hidden = !save.disabled; saveWhy.textContent = busy || (save.disabled ? st.why : "");
+      // Looks right is disabled only while busy or the pair is wrong: then the same line is its reason
+      if (confirm.disabled) confirm.setAttribute("aria-describedby", "save-why");
+      else confirm.removeAttribute("aria-describedby");
+      // The one primary action follows the state: Looks right until a border moves, then Save keeps the move.
+      save.classList.toggle("p", st.dirty); confirm.classList.toggle("p", !st.dirty);
+      dirtyNote.hidden = !!busy || !st.dirty || st.bad;
+    }
     // a move made while busy would not be in the save: nothing moves until it is over, for the same reason
-    for (const c of [sliders.start, sliders.end, ...document.querySelectorAll("[data-set]")]) {
+    const held = [sliders.start, sliders.end, ...document.querySelectorAll("[data-set]")];
+    for (const c of dropButton ? [dropButton, ...held] : held) {
       c.disabled = !!busy;
       if (busy) c.setAttribute("aria-describedby", "save-why");
       else if (c.getAttribute("aria-describedby") === "save-why") c.removeAttribute("aria-describedby");
     }
   }
-  let busy = ""; // the line said while a save is in flight or the queue is loading
-  const hold = holder(line => { busy = line; show(); });
+  let busy = locked; // the line said while a save is in flight or the queue is loading
+  const hold = holder(line => { busy = line || locked; show(); });
   // a trimmed leftover is not unsaved work: a choice sends it, and the page then leaves for the queue
-  if (!leftover) window.addEventListener("beforeunload", e => { if (dirty()) e.preventDefault(); });
+  let leaving = false; // a drop discards unsaved slider moves: no "leave the page?" over it
+  if (!leftover) window.addEventListener("beforeunload", e => { if (!leaving && dirty()) e.preventDefault(); });
+  // Don't describe and Bring back (ADR 0150): the click does it, the reloaded page says so with Undo
+  const setDropped = on => {
+    hold("Saving…");
+    post(`/api/scene/${sec.dataset.scene}/drop`, { on }).then(r => {
+      keepToast(on ? { said: r.said, recorded: r.recorded } : { said: r.said, unrevert: r.recorded[0] });
+      leaving = true;
+      location.reload();
+    }).catch(e => { hold(""); toast(e.message, true); });
+  };
+  dropButton?.addEventListener("click", () => setDropped(true));
+  document.getElementById("bring")?.addEventListener("click", () => setDropped(false));
+  const note = leftover ? null : takeToast();
+  if (note) toast(note.said, !!note.error, note.error ? null : undoFor(note, () => {
+    try { if (sessionStorage.getItem("fleet-toast") === null) keepToast({ said: "Undone." }); } catch { /* none */ }
+    location.reload();
+  }));
   const playhead = document.getElementById("playhead"), head = document.getElementById("head");
   const showPlayhead = () => {
     const t = from + video.currentTime;
@@ -303,6 +326,8 @@ function takeToast() {
 // The Undo for a kept toast, or null where nothing can be undone. `reload` redraws the page after it.
 function undoFor(note, reload) {
   if (!note) return null;
+  if (Number.isInteger(note.unrevert)) // the Undo of a Bring back, itself a revert (ADR 0093)
+    return () => post(`/api/correction/${note.unrevert}/undo`).then(reload).catch(e => toast(e.message, true));
   if (note.kind === "skip" && Array.isArray(note.key))
     return () => post("/api/queue/skip", { key: note.key, on: false }).then(reload).catch(e => toast(e.message, true));
   if (Array.isArray(note.recorded) && note.recorded.length) {

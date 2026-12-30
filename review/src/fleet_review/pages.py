@@ -624,7 +624,8 @@ def scene_page(
     at: float | None = None,
     runs: str = "",
 ) -> str:
-    """The borders page; `runs` is run_section's HTML for a confirmed scene (ADR 0069), under the border editor."""
+    """The borders page; `runs` is run_section's HTML for a confirmed scene (ADR 0069), under the border editor.
+    A dropped scene (ADR 0150) is "not described": nothing to save, Bring back only."""
     s = view.borders
     lo, hi = window(view, widen)
     # The preview is cut from a proxy on a 0.5 s keyframe grid, so its t=0 is the window start snapped
@@ -668,18 +669,27 @@ def scene_page(
     )
     rail = rail_section("Keys", keys) + rail_section("This scene", scene_links)
     primary = (
+        "<button id=drop class=btn>Don&#x27;t describe</button>"
         "<button id=confirm class='btn p'>Looks right</button>"
         "<button id=save class=btn disabled aria-describedby=save-why>Save borders</button>"
         "<span id=save-why class=reason>No border moved</span>"  # rule 3; review.js keeps it in step
         "<span id=dirty class=dirty hidden>Not saved</span>"
     )
+    state = (_PILL_OF.get(badge, "plain"), status)
+    summary = border_summary(view.start.origin, view.end.origin)
+    if s.dropped:
+        notes, state, summary = [], ("plain", "not described"), ""
+        primary = (
+            "<button id=bring class='btn p'>Bring back</button>"
+            "<span id=save-why class=reason>Bring it back to move its borders.</span>"  # rule 3
+        )
     # ?at= (the chapter view's "Open scene at this moment"): clamped into the preview's window
     at_attr = f"data-at='{min(hi, max(lo, at)):.3f}' " if at is not None else ""
     borders = (
         f"<section id=borders data-scene='{esc(s.scene)}' data-start='{view.start.value:.3f}' "
         f"data-end='{view.end.value:.3f}' data-from='{lo:.3f}' data-to='{hi:.3f}' {at_attr}"
         f"data-machine-start='{s.start:.3f}' data-machine-end='{s.end:.3f}' "
-        f"data-ticks='{esc(json.dumps(ticks))}'>"
+        f"data-ticks='{esc(json.dumps(ticks))}'{' data-dropped' if s.dropped else ''}>"
         f"{''.join(notes)}{stage}"
         "<span id=status class=sr-only></span></section>"
     )
@@ -688,8 +698,8 @@ def scene_page(
         frame(
             kicker=f"Scene {s.scene}",
             title="Borders",
-            status=(_PILL_OF.get(badge, "plain"), status),
-            summary=border_summary(view.start.origin, view.end.origin),
+            status=state,
+            summary=summary,
             primary=primary,
             work=borders + runs + (_card(s.scene, card) if card else ""),
             rail=rail,
@@ -820,8 +830,10 @@ def chapter_page(
     decisions: Sequence[tuple[Decision, tuple[str, str, str]]] = (),
     first: str = "",
     runs_steps: bool = False,
+    dropped: Sequence[tuple[str, float, float]] = (),
 ) -> str:
-    """The chapter view's shell (ADR 0051, 0083, 0093); chapter.js draws the rows from /api/chapter/{chapter}.
+    """`dropped`: (scene, start, end) of the scenes not described (ADR 0150), listed in a closed fold.
+    The chapter view's shell (ADR 0051, 0083, 0093); chapter.js draws the rows from /api/chapter/{chapter}.
     No text from the game is on this page: the panel fetches one line's text when it opens.
     `scenes` (scene + state + end) gives the header's footage length; `bible` is the bible's state in words;
     the header's leftover counts come in with `summary` (ADR 0090); `decisions` are one (Decision, queue key)
@@ -837,6 +849,18 @@ def chapter_page(
             ("event", "game event"),
             ("cut", "cut"),
         )
+    )
+    out_rows = "".join(
+        f"<li class=srow><a class='rowbtn row-open' href='/scene/{quote(name, safe='')}'><span></span>"
+        f"<span class=t>{clock(a)} to {clock(b)}</span><span class=id>{esc(name)}</span>"
+        f"<span class=st></span></a><button class=btn data-bring='{esc(name)}'>Bring back</button></li>"
+        for name, a, b in dropped
+    )
+    not_described = (
+        "<details class=timing><summary>"
+        f"Not described ({len(dropped)})</summary><ul class=slist>{out_rows}</ul></details>"
+        if dropped
+        else ""
     )
     templates = "".join(
         f"<template class=lo-tpl data-address='{esc(d.leftover.address)}' "
@@ -865,6 +889,7 @@ def chapter_page(
         "<div id=axis class=axis></div></div></details>"
         "<div class=list-head><h2 class=sect id=scene-list-title>In story order</h2></div>"
         "<ul id=scene-list class=slist aria-labelledby=scene-list-title></ul>"
+        f"{not_described}"
         "<span id=selection class=sr-only aria-live=polite></span></div>"
         "<div id=panel-col><aside id=panel class=dpanel aria-label=Selected></aside></div></div>"
         f"{templates}</section>"
@@ -1099,6 +1124,7 @@ TARGETS = {
     "border.start": "Start",
     "border.end": "End",
     "card": "Scene card",
+    "scene.drop": "Not described",
     "pass2": "Pass 2 texts",
     "pass2.importance": "Importance",
     "pass2.verdict": "Verdicts",

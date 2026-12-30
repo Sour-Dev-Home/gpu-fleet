@@ -9,11 +9,11 @@ import csv
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from .store import Store
+from .store import Correction, Store
 
 TIMES_OF_DAY = ("day", "night", "dusk-dawn", "indoors", "unclear")
 CARD_KEYS = {"time_of_day", "setting", "lighting", "recurring_people", "recurring_objects"}
@@ -53,6 +53,55 @@ class SceneBorders:
     producer: str
     source: str
     source_sha256: str
+    dropped: bool = False  # ADR 0150: "Don't describe"; only a loader that keeps them sets it
+
+
+DROP = "scene.drop"  # the corrections target of "Don't describe" (ADR 0150)
+
+
+@dataclass(frozen=True)
+class Drop:
+    """A live drop row: the scene, its event and the time shown when it was dropped."""
+
+    scene: str
+    chapter: str
+    event: str
+    start: float
+    end: float
+    correction: Correction
+
+
+def drops(store: Store) -> dict[str, Drop]:
+    """Every scene with a drop row that no revert undid."""
+    rows = [c for c in store.history() if c.target == DROP]
+    undone = {c.supersedes for c in rows if c.kind == "revert"}
+    out = {}
+    for c in rows:
+        if c.kind == "revert" or c.id in undone:
+            continue
+        v = c.value if isinstance(c.value, dict) else {}
+        try:
+            out[c.scene] = Drop(
+                c.scene,
+                str(v["chapter"]),
+                str(v["event"]),
+                float(v["start"]),
+                float(v["end"]),
+                c,
+            )
+        except (KeyError, TypeError, ValueError):
+            continue  # a malformed row drops nothing; History still lists it
+    return out
+
+
+def mark_dropped(scenes: list["SceneBorders"], store: Store) -> list["SceneBorders"]:
+    """`scenes` with the dropped ones marked. A drop holds only while the scene id still names its event, so a
+    segmenter re-run that renumbers does not drop another scene."""
+    gone = drops(store)
+    return [
+        replace(s, dropped=True) if (d := gone.get(s.scene)) and d.event == s.event else s
+        for s in scenes
+    ]
 
 
 def _scene(path: Path, doc: dict, raw: dict) -> SceneBorders:
@@ -82,8 +131,11 @@ def _scene(path: Path, doc: dict, raw: dict) -> SceneBorders:
     return s
 
 
-def load_scenes(data: Path, store: Store | None = None) -> list[SceneBorders]:
-    """Every chapter's scenes. With a store, leftovers confirmed as scenes (ADR 0090) are appended."""
+def load_scenes(
+    data: Path, store: Store | None = None, *, keep_dropped: bool = False
+) -> list[SceneBorders]:
+    """Every chapter's scenes. With a store, leftovers confirmed as scenes (ADR 0090) are appended and dropped
+    scenes (ADR 0150) are left out, or with `keep_dropped` kept and marked."""
     out: list[SceneBorders] = []
     docs: dict[str, dict] = {}
     for path in sorted(data.glob("*/borders.json")):
@@ -97,6 +149,9 @@ def load_scenes(data: Path, store: Store | None = None) -> list[SceneBorders]:
             docs[str(doc["chapter"])] = doc
     if store is not None:
         out += _leftover_scenes(docs, {s.scene for s in out}, store)
+        out = mark_dropped(out, store)
+        if not keep_dropped:
+            out = [s for s in out if not s.dropped]
     return sorted(out, key=lambda s: (s.chapter, s.start))
 
 

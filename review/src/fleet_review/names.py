@@ -129,6 +129,19 @@ class ChapterScenes:
         tuple[str, int], str
     ]  # (event, order) -> scene, from lines.json (heard lines)
     times: dict[tuple[str, int], tuple[float, float]]  # (event, order) -> (t, end), heard lines
+    dropped: frozenset[str] = frozenset()  # ADR 0150: in `order`, but never in a written view
+
+    def first_live(self) -> str | None:
+        return next((s for s in self.order if s not in self.dropped), None)
+
+    def shown_at(self, scene: str, order: int) -> dict | None:
+        """A reveal as a view writes it. The player still sees a dropped scene's reveal (ADR 0150), so it counts from
+        the start of the next described one; with none after it, the name stays guarded."""
+        if scene not in self.dropped:
+            return {"scene": scene, "order": order}
+        later = self.order[self.order.index(scene) + 1 :]
+        nxt = next((s for s in later if s not in self.dropped), None)
+        return None if nxt is None else {"scene": nxt, "order": 0}
 
     def scene_for(self, event: str, order: int) -> str | None:
         """The scene holding a line: lines.json's, else the first scene of that event, else None (a gap)."""
@@ -147,6 +160,7 @@ def chapter_scenes(data: Path, scenes: list[SceneBorders]) -> dict[str, ChapterS
             ch, tuple(s.scene for s in mine), {s.scene: s.event for s in mine},
             {(x["event"], x["order"]): x["scene"] for x in lines},
             {(x["event"], x["order"]): (x["t"], x["end"]) for x in lines},
+            frozenset(s.scene for s in mine if s.dropped),
         )  # fmt: skip
     return out
 
@@ -200,7 +214,7 @@ def chapter_view(
             if not present(r):
                 continue  # never guarded: nothing to list
             roles.append(r["speaker"])
-            at = {"scene": cs.order[0], "order": 0}  # the box shows it from line 1; never guarded
+            at = cs.shown_at(cs.order[0], 0)  # the box shows it from line 1; never guarded
         elif k == UNSET:
             if r["speaker"] in talking and "waiting" not in r:
                 waiting.append(
@@ -223,11 +237,11 @@ def chapter_view(
                     )
                     continue
                 else:
-                    at = {"scene": scene, "order": k["order"]}
+                    at = cs.shown_at(scene, k["order"])
             elif rank is not None and here is not None and rank < here:
                 if not present(r):
                     continue  # known before this chapter: nothing to guard
-                at = {"scene": cs.order[0], "order": 0}
+                at = cs.shown_at(cs.order[0], 0)
             else:
                 at = None  # a later chapter, or one the record cannot place: hidden (the safe side)
         sp = {"speaker": r["speaker"], "box": r["box"], "forms": list(r["forms"]), "shown_from": at}

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import bible, choices, files, listen, pass2review, pass2rules
 from .leftovers import stretches
-from .sources import SourceError, load_card_draft, load_scenes
+from .sources import SourceError, drops, load_card_draft, load_scenes
 from .state import card_state, confirmed, scene_views
 from .store import Store
 
@@ -306,10 +306,17 @@ def outdated(data: Path, good: dict[str, tuple[Path, dict]], chapter: str = "*")
 
 
 def export(data: Path, store: Store) -> list[Path]:
-    scenes = load_scenes(data, store)
+    every = load_scenes(data, store, keep_dropped=True)
+    scenes = [s for s in every if not s.dropped]
     views = scene_views(scenes, store)
+    gone = drops(store)
     written: list[Path] = []
-    for chapter in sorted({s.chapter for s in scenes}):
+    for s in every:
+        if s.dropped:  # ADR 0150: its exported cards go with it; its mod card is removed below
+            for name in ("scene-card.json", "card.json"):
+                (data / s.scene / name).unlink(missing_ok=True)
+    # every chapter, one with all its scenes dropped too: its confirmed file must say so
+    for chapter in sorted({s.chapter for s in every}):
         done = [
             v
             for v in views.values()
@@ -335,6 +342,12 @@ def export(data: Path, store: Store) -> list[Path]:
         )
         if skipped:
             doc["skipped"] = [{"id": s.id, "start": s.start, "end": s.end} for s in skipped]
+        dropped = sorted(
+            (d for d in gone.values() if d.chapter == chapter and d.scene not in views),
+            key=lambda d: d.start,
+        )
+        if dropped:
+            doc["dropped"] = [{"id": d.scene, "start": d.start, "end": d.end} for d in dropped]
         _write_atomic(out, json.dumps(doc, indent=1))
         written.append(out)
         marked = choices.write_choices(data / chapter, chapter, choices.marks(store, chapter))
@@ -373,9 +386,9 @@ def export(data: Path, store: Store) -> list[Path]:
                 # the check cannot see a scene whose borders are not settled
                 how = "settle its borders first" if name in unsettled else "run fleet-pass2 check"
                 print(f"{name}: what its card dropped is not compared yet: {how}")
-    for name, v in views.items():  # before the outdated cards are removed
-        if name not in good and v.borders.kind == "movie" and _EVENT.fullmatch(v.borders.event or ""):  # fmt: skip
-            _keep_old_texts(data, name, data / v.borders.chapter / MOD / v.borders.event / "scene-card.json")  # fmt: skip
+    for b in every:  # before the outdated cards are removed, a dropped scene's too
+        if b.scene not in good and b.kind == "movie" and _EVENT.fullmatch(b.event or ""):
+            _keep_old_texts(data, b.scene, data / b.chapter / MOD / b.event / "scene-card.json")
     for name, why in bad.items():
         print(f"{name}: no card for the mod: {why}")
     for old in outdated(data, good):
