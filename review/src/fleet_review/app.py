@@ -50,7 +50,6 @@ from .sources import (
     drops,
     load_card_draft,
     load_scenes,
-    mark_dropped,
     validate_card,
 )
 from .state import (
@@ -276,9 +275,7 @@ def create_app(
         table, an unreadable table, lines or borders, or a chapter the table has no rows for refuses the change (400,
         nothing logged), so no logged change can leave a stale view."""
         try:
-            chapters, by, captured, every = names.inputs(
-                data, table, mark_dropped(load_scenes(data), store)
-            )
+            chapters, by, captured, every = names.inputs(data, table, load_scenes(data))
             if every is None:
                 raise HTTPException(400, names.no_table(data, table))
             return names.build_views(record, chapters, by, captured, every=every)
@@ -331,11 +328,17 @@ def create_app(
         """ADR 0102: (scene, doc) -> whether a hand-made pass2.json's inputs changed after Use. A scene whose inputs
         cannot be read gets no item (never a failed queue); the rates and the script table are read once per queue
         load."""
-        rates, every = [], []
+        rates, every, told = [], [], []
+
+        def with_dropped() -> list:
+            """Dropped scenes too (ADR 0150): a name shown in one is still known after it."""
+            if not told:
+                told.append(all_scenes())
+            return told[0]
 
         def rows_of(events: set[str]) -> list[dict] | None:
             if not every:
-                every.append(listen.table_rows(table, {s.event for s in scenes}))
+                every.append(listen.table_rows(table, {s.event for s in with_dropped()}))
             rows = every[0]
             return None if rows is None else [r for r in rows if r.get("scene") in events]
 
@@ -345,7 +348,7 @@ def create_app(
                     rates.append(editor_rates())
                 view = views[scene]
                 folder = chapter_dirs(data, scenes)[view.borders.chapter]
-                ctx = listen.context(data, scenes, view, folder, table, rows_of)
+                ctx = listen.context(data, with_dropped(), view, folder, table, rows_of)
                 return editor.is_stale(ctx, *rates[0], doc)
             except (SourceError, HTTPException, OSError, ValueError):
                 return False
@@ -1166,7 +1169,7 @@ def create_app(
                 raise HTTPException(
                     409, "no names record yet: run fleet-review names-migrate --chapter ch1"
                 )
-            scenes = mark_dropped(load_scenes(data), store)
+            scenes = load_scenes(data)
             if table is None:
                 raise HTTPException(400, names.no_table(data, table))
             if body.get("based_on") != canonical_sha(record):
@@ -1220,7 +1223,7 @@ def create_app(
         `decide`: a row id to put on the card (the table's "decide it in the card"), when that name is to decide."""
         if names.current(store)[0] is None:
             return pages.names_page({"migrated": False, "has_table": table is not None})
-        scenes = mark_dropped(load_scenes(data), store)
+        scenes = load_scenes(data)
         try:
             model = names_model(scenes)
         except SourceError as e:  # a broken table: the page says so, never a 500
@@ -1328,7 +1331,7 @@ def create_app(
         """Why a chapter has no names.json, from the names page's own view (ADR 0070): most often a speaker who talks
         here is undecided, and the view waits for that decision."""
         try:
-            model = names_model(mark_dropped(load_scenes(data), store))
+            model = names_model(load_scenes(data))
         except (SourceError, names.RecordError):
             model = None
         view = model[5].get(chapter) if model else None
@@ -1828,7 +1831,8 @@ def create_app(
         scenes, view, _ = view_of(scene, dropped_ok)
         folder = chapter_dirs(data, scenes)[view.borders.chapter]
         try:
-            return listen.context(data, scenes, view, folder, table)
+            # dropped scenes too (ADR 0150): a name shown in one is still known after it
+            return listen.context(data, all_scenes(), view, folder, table)
         except PermissionError as e:
             raise HTTPException(403, str(e)) from e
 
@@ -2038,7 +2042,20 @@ def create_app(
             jobs = [j for j in proxy_jobs(data, store) if j[1] in shas]
             media.build_proxies_in_background(jobs)
 
-    steps = pipeline.for_app(data, table, store, runner, grown, preview_video) if runner else None
+    def names_stale(chapter: str) -> bool:
+        """names.json is not what the names log says (names.on_disk): Pass 2 would write from the old one."""
+        try:
+            model = names_model(load_scenes(data))
+        except (SourceError, names.RecordError):
+            return False  # unknown: the names page says why
+        view = model[5].get(chapter) if model else None
+        return view is not None and not view.on_disk
+
+    steps = None
+    if runner:
+        steps = pipeline.for_app(
+            data, table, store, runner, grown, preview_video, stale_names=names_stale
+        )
     lengths: dict[tuple[str, int, int], float | None] = {}  # (name, bytes, mtime) -> seconds
 
     def video_seconds(path: Path) -> float | None:

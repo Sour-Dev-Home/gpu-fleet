@@ -18,16 +18,27 @@ Three of them were later found to be real scenes that had been listed at the wro
 4. **The drop holds while the scene id still names the same event.** A re-run that moves the scene keeps it dropped. A
    re-run that gives the id to another event does not drop that one. A re-run that removes the scene keeps its old time
    skipped.
-5. **Export does the clean-up.** It removes the scene's cards, the mod folder's included, and lists it under `dropped`
-   in `borders.confirmed.json`. Until then the Export step shows the outdated card.
+5. **Export does the clean-up.** It removes the scene's exported scene card, the mod folder's included, and lists it
+   under `dropped` in `borders.confirmed.json`. Until then the Export step shows the outdated card. The scene's
+   `card.json` stays: only Pass 2 of that scene reads it, and without a current draft Bring back could not write it again.
 6. **What the player saw still counts.** A name revealed in a dropped scene is known from the next described one. A
    character first shown there is introduced in the next. The story bible keeps the scene in its order and asks nothing
    new about it.
+7. **A drop rewrites no names.** `names.json` keeps a reveal at the dropped scene. Pass 2 and the app's own readers put
+   dropped scenes in their place in the story order, so every later scene reads as before.
 
 ## Consequences
 - Undo restores the earlier state exactly, saved borders included: only rows were added.
-- Callers that load scenes without the store still see dropped scenes. Those that write names mark them first.
+- Callers that load scenes without the store still see dropped scenes; names are written from those.
 - `lines.json` keeps the dropped scene's lines; the chapter view leaves them out.
+- **A drop changes what the next scene is sent** when a character's first scene is dropped: it gets `first_here: true`.
+  A scene already written keeps its text, since a run from the app names only the scenes still to write
+  ([0151](0151-lost-lines-warn-and-shut-pass-2.md)). "Write again" or `fleet-pass2` by hand sends the new input.
+
+## Not covered
+- **A drop is matched by scene id.** If one segmenter run fails to place a dropped event and a later run finds it, it
+  can get a new id and come back to the queue: drop it again. Matching by event as well could hide a scene added on
+  purpose under the same event (the design's Part 1 keeps event ids), and Bring back and export work by id.
 
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |

@@ -288,10 +288,19 @@ def _cast(data: Path, chapter: str, store: Store, order: list[str], movies: list
     return Fact(0, n, url=f"/chapter/{chapter}/bible", note=note)
 
 
+NAMES_STALE = "names.json is out of date: rewrite it on the Names page."
+
+
 def facts(
-    data: Path, chapter: str, store: Store, runner: Runner, redo: Callable[[str], bool]
+    data: Path,
+    chapter: str,
+    store: Store,
+    runner: Runner,
+    redo: Callable[[str], bool],
+    stale_names: Callable[[str], bool] = lambda chapter: False,
 ) -> dict[str, Fact]:
-    """Every step's Fact. `redo(scene)`: the scene's borders grew after pass 1 read it, so its results do not count."""
+    """Every step's Fact. `redo(scene)`: the scene's borders grew after pass 1 read it, so its results do not count.
+    `stale_names(chapter)`: its names.json is not what the names log says; asked only with a scene still to write."""
     out = {"video": Fact(1, 1) if source_of(data, chapter) else Fact(0, 1, url=f"/chapter/{chapter}/pipeline")}  # fmt: skip
     if not out["video"].complete and chapter in chapters(data):
         name = _doc(data / chapter / CHAPTER_FILE).get("source") or _doc(data / chapter / "borders.json").get("source")  # fmt: skip
@@ -371,7 +380,10 @@ def facts(
     # only what is still to be written: a scene already written keeps its text, so nothing here makes one stale
     to_write = [v for v in mine if not done.get(v.borders.scene, True)]
     if to_write:
-        out["pass2"] = replace(out["pass2"], shut=lostlines.shut(data / chapter, to_write))
+        shut = lostlines.shut(data / chapter, to_write)
+        if shut is None and stale_names(chapter):
+            shut = {"scene": None, "why": NAMES_STALE}
+        out["pass2"] = replace(out["pass2"], shut=shut)
     if late := [s for s in told if untimed(s)]:
         held = [s for s in late if reviewed_as_is(s)]
         to_time = tuple(s for s in late if s not in held)

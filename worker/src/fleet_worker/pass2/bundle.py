@@ -88,8 +88,9 @@ class Chapter:
     leftovers: list[str] = field(default_factory=list)
     # ADR 0075: (chapter, entities) of every earlier chapter's confirmed bible, the nearest chapter last
     earlier: list[tuple[str, list[dict]]] = field(default_factory=list)
-    # ADR 0150 "Don't describe": scene ids borders.confirmed.json lists as dropped; no card is written for them
-    dropped: frozenset[str] = frozenset()
+    # ADR 0150 "Don't describe": the scenes borders.confirmed.json lists as dropped, id -> start; no card is written
+    # for them
+    dropped: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -303,7 +304,7 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
         )
     doc = json.loads(raw)
     every = sorted(doc["scenes"], key=lambda s: s["start"])
-    dropped = frozenset(d["id"] for d in doc.get("dropped", []))
+    dropped = {d["id"]: d["start"] for d in doc.get("dropped", [])}
     if any(s.get("kind") not in ("evt", "movie", "leftover") for s in every):
         raise ChapterError(
             "borders.confirmed.json has a scene with no kind: run fleet-review export again"
@@ -463,7 +464,9 @@ def build_scene(
     shots = scene_shots(data, scene, start)
     if isinstance(shots, Skip):
         return shots
-    order = [x["scene"] for x in ch.scenes]
+    # story order, dropped scenes in their place: a name shown in one is known in every later scene (ADR 0150)
+    at = [(x["start"], x["scene"]) for x in ch.scenes]
+    order = [name for _, name in sorted(at + [(t, name) for name, t in ch.dropped.items()])]
     rows = sorted((r for r in ch.rows if r["scene"] == event), key=lambda r: r["order"])
     if not rows:
         return Skip(scene, f"the script table has no rows for {event}")

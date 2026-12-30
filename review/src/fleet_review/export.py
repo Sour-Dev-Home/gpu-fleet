@@ -312,9 +312,10 @@ def export(data: Path, store: Store) -> list[Path]:
     gone = drops(store)
     written: list[Path] = []
     for s in every:
-        if s.dropped:  # ADR 0150: its exported cards go with it; its mod card is removed below
-            for name in ("scene-card.json", "card.json"):
-                (data / s.scene / name).unlink(missing_ok=True)
+        # ADR 0150: its exported scene card goes with it, its mod card below. card.json stays: only Pass 2 of this
+        # scene reads it, and without a current draft Bring back could not write it again
+        if s.dropped:
+            (data / s.scene / "scene-card.json").unlink(missing_ok=True)
     # every chapter, one with all its scenes dropped too: its confirmed file must say so
     for chapter in sorted({s.chapter for s in every}):
         done = [

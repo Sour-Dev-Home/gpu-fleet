@@ -86,6 +86,12 @@ try {
   await moveTo("start", 15);
   await click(b, "#save");
   check("one click saves", await toastIs("Saved the borders of d1-s002."), await said());
+  await b.go(`${demo.base}/scene/d1-s002`);
+  await settled("!!document.querySelector('#lost .note')");
+  const after = await lost();
+  check("an unmoved page names its own line already outside, with Looks right usable",
+        after.notes.join("|") === "1 line of this scene is outside these borders, at 0:14."
+        && after.save === "Save borders" && after.looks, JSON.stringify(after));
   check("no script error", thrown.length === 0, thrown.join(" | ") || "none");
 } catch (e) {
   check("harness", false, e.stack);

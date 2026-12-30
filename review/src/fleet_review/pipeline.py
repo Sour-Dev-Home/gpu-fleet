@@ -82,8 +82,12 @@ class Command:
     )
     # what the output says was left out, "<scene>: <reason>" each: these commands exit 0 all the same
     left_out: Callable[[list[str]], list[str]] | None = None
-    # asked when its turn comes: the scenes to give with --scene; none, and the command does not run
+    # asked when its turn comes: the scenes to give with --scene; none, and the command does not run. NotReady fails
+    # the step
     only: Callable[[], tuple[str, ...]] | None = None
+    writes: bool = (
+        False  # `only` names the scenes written: the run records their inputs and no others
+    )
 
 
 def _uncut(out: list[str]) -> list[str]:
@@ -124,6 +128,10 @@ def _unwritten(scenes: list[str], out: list[str]) -> list[str]:
     """The scenes `fleet-pass2 run` skipped or failed, from its one line per scene. `scenes`: those it should write."""
     found = [_LEFT_OUT.fullmatch(line) for line in out]
     return [f"{m[1]}: {m[2] or 'no reason given'}" for m in found if m and m[1] in scenes]
+
+
+def _shut_says(shut: dict) -> str:
+    return f"{shut['scene']} {shut['why']}" if shut["scene"] else shut["why"]
 
 
 HOUR_S = 3600
@@ -167,7 +175,9 @@ class Phase:
     label: str
     commands: list[Command]
     count: str = (
-        "disk"  # what moves the bar: "hook" lines, the broker's "jobs", or the files on "disk"
+        # what moves the bar: "hook" lines, the broker's "jobs", the files on "disk", or "written": hook lines of a
+        # run over part of the chapter, counted with the scenes already written
+        "disk"
     )
 
 
@@ -331,13 +341,23 @@ class ChapterRunner:
         assert step == "pass2"
         argv = uv("worker", "fleet-pass2", "run", "--data", data, "--chapter", chapter, *table)
         told = [i["scene"] for i in facts["pass2"].items]
-        write = Command(argv, left_out=functools.partial(_unwritten, told))
+
+        # ADR 0151: only the scenes the page counts as still to write, the set its gate checked. Without --scene the
+        # worker would also rewrite a written scene whose key changed
+        def to_write() -> tuple[str, ...]:
+            fact = self.facts(chapter)["pass2"]
+            found = tuple(i["scene"] for i in fact.items if i["done"] < i["total"])
+            if found and fact.shut:  # it can have shut since Start
+                raise NotReady(_shut_says(fact.shut))
+            return found
+
+        write = Command(argv, left_out=functools.partial(_unwritten, told), only=to_write, writes=True)  # fmt: skip
         # ADR 0145: movie cues where what they name is on screen. Whatever happens the texts are ready for review; a
         # movie with no record is named in the Pass 2 row (pipeline_state)
         # only scenes that need it and hold no saved review: timing changes pass2.json (pipeline_state.to_time)
         timing = Command(uv("worker", "fleet-pass2", "timing", "--data", data, "--chapter", chapter, *table), ok=(0, 1, 3),
                          only=lambda: self.facts(chapter)["pass2"].to_time)  # fmt: skip
-        return [Phase("Preparing", [export]), Phase("Writing", [write], "hook"),
+        return [Phase("Preparing", [export]), Phase("Writing", [write], "written"),
                 Phase("Timing cues", [timing], "hook")]  # fmt: skip
 
     # ---- start and stop ----
@@ -353,7 +373,7 @@ class ChapterRunner:
             why = {"done": "is already done", "yours": "waits for you"}
             raise NotReady(f"{row['label']} {why.get(row['status'], 'waits for the step before it')}")  # fmt: skip
         if shut := row["shut"]:
-            raise NotReady(f"{shut['scene']} {shut['why']}" if shut["scene"] else shut["why"])
+            raise NotReady(_shut_says(shut))
         cfg = load_config(self.data, self.env) if step == "pass1" else None
         saved = self._saved(chapter).get(step)
         dead = saved.get("dead") if isinstance(saved, dict) else None
@@ -496,7 +516,18 @@ class ChapterRunner:
 
                 argv = cmd.argv
                 if cmd.only is not None:
-                    if not (found := cmd.only()):
+                    try:
+                        found = cmd.only()
+                    except NotReady as e:
+                        return "failed", str(e)
+                    if cmd.writes:
+                        with run.lock:
+                            run.inputs = {
+                                s: run.inputs.get(s)
+                                or pipeline_state.pass2_inputs(self.data, run.chapter, s)
+                                for s in found
+                            }
+                    if not found:
                         continue
                     argv = [*argv, *(x for s in found for x in ("--scene", s))]
                 rc = self.spawn(argv,self._env(cfg, token if cmd.token else None), on_line, children=run.children)  # fmt: skip
@@ -557,7 +588,7 @@ class ChapterRunner:
             done, total, item = int(doc["done"]), int(doc["total"]), str(doc["item"])
         except (ValueError, KeyError, TypeError):
             return
-        if run.phase is None or run.phase.count != "hook":
+        if run.phase is None or run.phase.count not in ("hook", "written"):
             return  # counted from the files; its items are shots, and the command's scene says more
         if run.item in run.inputs and run.item != item:
             run.passed.add(run.item)
@@ -664,8 +695,12 @@ class ChapterRunner:
             done, total, base = row["done"], row["total"], run.base
             # run.jobs is empty outside pass 1
             items = _with_jobs(row["items"], _still(self.data, run.jobs, run.cuts))
-            if phase is not None and phase.count == "hook":
-                (done, total), base = run.hook, 0
+            if phase is not None and phase.count in ("hook", "written"):
+                if phase.count == "hook":
+                    (done, total), base = run.hook, 0
+                elif run.hook[1]:  # the run's own counts leave out the scenes already written
+                    base = total - run.hook[1]
+                    done = base + run.hook[0]
                 wrote = run.passed - run.left_out
                 items = [{**i, "done": i["total"]} if i["scene"] in wrote else i for i in items]
             elif run.step == "pass1":
@@ -685,12 +720,14 @@ class ChapterRunner:
             }
 
 
-def for_app(data: Path, table: Path | None, store, runner, redo, after) -> ChapterRunner:
+def for_app(
+    data: Path, table: Path | None, store, runner, redo, after, *, stale_names
+) -> ChapterRunner:
     """The chapter runner that shares a scene runner's environment, token reader and checks."""
     return ChapterRunner(
         data,
         table,
-        lambda chapter: pipeline_state.facts(data, chapter, store, runner, redo),
+        lambda chapter: pipeline_state.facts(data, chapter, store, runner, redo, stale_names),
         env=runner.env,
         spawn=spawn,
         read_token=runner.read_token,

@@ -145,14 +145,18 @@ function borders() {
   const dirty = () => BordersPlan.state({ start: +sliders.start.value, end: +sliders.end.value,
     savedStart: +sec.dataset.start, savedEnd: +sec.dataset.end, last }).dirty;
   // Lost lines (ADR 0151): facts in red while a border is moved, and Save says what it now does. One click still saves.
+  // With nothing moved, the same notes name this scene's own lines already outside its borders.
   const lostBox = document.getElementById("lost"), lines = JSON.parse(sec.dataset.lines || "[]");
   let lostShown = "";
   function showLost(st) {
     if (!lostBox) return;
-    const found = !st.dirty || st.bad ? [] : BordersPlan.lost(lines, sec.dataset.scene,
-      { start: +sec.dataset.start, end: +sec.dataset.end }, { start: +sliders.start.value, end: +sliders.end.value });
-    save.textContent = found.length ? "Save anyway" : "Save borders";
-    confirm.hidden = found.length > 0; // it would save the same move, under a word that does not say so
+    const shown = { start: +sec.dataset.start, end: +sec.dataset.end };
+    const found = st.bad ? [] : !st.dirty ? BordersPlan.outside(lines, sec.dataset.scene, shown)
+      : BordersPlan.lost(lines, sec.dataset.scene, shown,
+        { start: +sliders.start.value, end: +sliders.end.value });
+    const move = st.dirty && found.length > 0;
+    save.textContent = move ? "Save anyway" : "Save borders";
+    confirm.hidden = move; // a confirm stores the borders shown and ignores the move
     const key = JSON.stringify(found);
     if (key === lostShown) return; // a drag fires often: the live region speaks only on a change
     lostShown = key;

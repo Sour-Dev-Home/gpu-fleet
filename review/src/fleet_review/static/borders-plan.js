@@ -35,11 +35,16 @@
     return [...found].map(([of, keys]) => ({ scene: of, own: of === scene, at: [...keys.values()].sort((a, b) => a - b) }))
       .sort((a, b) => a.own - b.own || a.scene.localeCompare(b.scene));
   }
-  // [the bold part, the rest before the times]
-  function lostSays({ scene, own, at }) {
-    const one = at.length === 1;
-    return [`${at.length} line${one ? "" : "s"} of ${own ? "this scene" : scene}`,
-      own ? ` ${one ? "is" : "are"} cut off, at ` : ` ${one ? "is" : "are"} inside these borders, at `];
+  // With nothing moved: this scene's own lines already outside the borders shown, in the same shape, `stays` set.
+  function outside(lines, scene, shown) {
+    return lost(lines.filter(([of]) => of === scene), scene, { start: -Infinity, end: Infinity }, shown)
+      .map(f => ({ ...f, stays: true }));
   }
-  root.BordersPlan = { clock, moved, state, lost, lostSays };
+  // [the bold part, the rest before the times]
+  function lostSays({ scene, own, stays, at }) {
+    const one = at.length === 1, is = one ? "is" : "are";
+    return [`${at.length} line${one ? "" : "s"} of ${own ? "this scene" : scene}`,
+      stays ? ` ${is} outside these borders, at ` : own ? ` ${is} cut off, at ` : ` ${is} inside these borders, at `];
+  }
+  root.BordersPlan = { clock, moved, state, lost, outside, lostSays };
 })(typeof window !== "undefined" ? window : globalThis);

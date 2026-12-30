@@ -1350,6 +1350,20 @@ test("lost lines (ADR 0151): what a moved border cuts off and what it takes in",
   assert.deepStrictEqual(lost({ start: 10, end: 37 }), []); // touching a neighbour's line is not covering it
   assert.deepStrictEqual(plain(BDP.lost(lines, "ch1-s002", { start: 10, end: 38 }, { start: 10, end: 39 })), []);
 });
+test("lost lines on an unmoved page (ADR 0151): this scene's own lines already outside its borders", () => {
+  const lines = [
+    ["ch1-s002", 14, 15, "d:1"], ["ch1-s002", 40, 41, "d:3"], ["ch1-s002", 42, 43, "d:3"], // one line, two pieces
+    ["ch1-s002", 900, 901, "d:6"], // too far for the sliders: its time is still said
+    ["ch1-s003", 37, 38, "d:4"], // another scene's is not this page's business
+  ];
+  const outside = shown => plain(BDP.outside?.(lines, "ch1-s002", shown));
+  assert.deepStrictEqual(outside({ start: 10, end: 30 }), [{ scene: "ch1-s002", own: true, stays: true, at: [40, 900] }]);
+  assert.deepStrictEqual(outside({ start: 10, end: 901 }), []);
+  assert.equal(BDP.lostSays({ scene: "ch1-s002", own: true, stays: true, at: [40] }).join("|"),
+    "1 line of this scene| is outside these borders, at ");
+  assert.equal(BDP.lostSays({ scene: "ch1-s002", own: true, stays: true, at: [40, 900] }).join("|"),
+    "2 lines of this scene| are outside these borders, at ");
+});
 test("lost lines in words", () => {
   assert.equal(BDP.lostSays({ scene: "ch1-s003", own: false, at: [37, 45] }).join("|"), "2 lines of ch1-s003| are inside these borders, at ");
   assert.equal(BDP.lostSays({ scene: "ch1-s003", own: false, at: [37] }).join("|"), "1 line of ch1-s003| is inside these borders, at ");

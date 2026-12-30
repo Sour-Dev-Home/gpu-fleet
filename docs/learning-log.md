@@ -2525,6 +2525,11 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   the button. The server tests passed; only the browser check, which clicks by position, saw it.
 - **Concept: a soft delete is a fact every reader must honour.** The row itself took a few lines. The work was the
   readers: names and the story bible also had to learn that a scene can be there and not be described.
+- **Failed in review: changing what one side writes left the other side behind.** The app moved a reveal out of a
+  dropped scene only when `names.json` was next written, so until then the worker read a name as never shown. Fixed on
+  the reading side: dropped scenes stay in the story order. Export also deleted a `card.json` it could not rebuild.
+- **Concept: fix a derived view where it is read.** A rewrite would have changed a file other scenes are hashed from;
+  reading it differently changes nothing already written.
 
 ## 2026-12-30: a border that loses a line says so (ADR 0151)
 
@@ -2535,6 +2540,10 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   The test that showed it came first; a current file is now recognised under either key.
 - **Concept: a content-addressed cache makes every input rule a migration.** Change how the input is built and every
   old entry misses, unless the old key is still accepted.
+- **Failed in review: the gate checked fewer scenes than the run wrote.** It looked at the scenes still to write, and
+  the command wrote the whole chapter. The test used a hand-made file, which the worker skips anyway, so it passed. The
+  run now names its scenes with `--scene`, and the test uses a machine-written one.
+- **Concept: a check and the action it guards must be handed the same set.** Two lists worked out apart drift.
 
 ## 2026-12-30: transcription failed and said nothing
 

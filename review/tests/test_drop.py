@@ -216,7 +216,8 @@ def test_history_names_a_drop_in_words(client):
     assert "Not described" in client.get(f"/history/{S}").text
 
 
-def test_a_name_revealed_in_a_dropped_scene_is_known_from_the_next_one(client, data, store):
+def test_a_drop_leaves_the_reveals_names_json_holds_as_they_were(client, data, store):
+    # the readers resolve a reveal in a dropped scene (test_pass2_dropped, test_drop_effects): no rewrite is due
     lines = [{"scene": S, "event": "e01_007_001", "order": 4, "t": 12.0, "end": 13.0, "score": 0.9}]
     (data / "ch1" / "lines.json").write_text(json.dumps({"lines": lines}), encoding="utf-8")
     rows = [
@@ -238,9 +239,7 @@ def test_a_name_revealed_in_a_dropped_scene_is_known_from_the_next_one(client, d
 
     assert shown_from() == {"scene": S, "order": 4}
     drop(client)
-    assert shown_from() == {"scene": "ch1-s003", "order": 0}
-    drop(client, "ch1-s003")
-    assert shown_from() is None
+    assert shown_from() == {"scene": S, "order": 4}
 
 
 def draft_bible(data):
