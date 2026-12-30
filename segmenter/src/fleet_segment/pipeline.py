@@ -147,19 +147,21 @@ def _hear(
     segments: list[Segment] = []
     t, stop_after = job.start_at, None
     fresh = cached = 0.0
-    ran: list[bool] = []
+    ran: list[float] = []  # the length of each call: a whole chunk, or a piece of a second try
 
-    def transcriber(source, start, chunk):
-        ran.append(True)
-        return tools.transcriber(source, start, chunk)
+    def transcriber(source, start, length):
+        ran.append(length)
+        return tools.transcriber(source, start, length)
 
     while t < end and (stop_after is None or t < stop_after):
         ran.clear()
         new = cached_chunk(job.data / "transcript", key, t, transcriber, job.source)
-        if ran:
+        if CHUNK in ran:
             fresh += CHUNK
         else:
-            cached += CHUNK
+            redone = sum(ran)  # a cached chunk: only its redone stretches went through the model
+            fresh += redone
+            cached += CHUNK - redone
         segments += new
         t += CHUNK
         progress("transcribe", round((t - job.start_at) / CHUNK), chunks, f"{min(t, end):.0f}")

@@ -486,3 +486,21 @@ def test_run_prints_no_progress_unless_asked(job, monkeypatch, capsys):
     monkeypatch.delenv("FLEET_PROGRESS", raising=False)
     run(job, make_tools([]))
     assert capsys.readouterr().out == ""
+
+
+def _collapsing_tools(calls):
+    """Chunk 0 comes back as one long stretch with three words; the second try hears line 1."""
+    heard = {0.0: [Segment(10.0, 66.0, "uh uh uh")], 10.0: HEARD[0.0], 600.0: HEARD[600.0]}
+    return make_tools(calls, heard=heard)
+
+
+def test_a_redone_stretch_counts_only_its_own_minutes_as_fresh(job):
+    write_calibration(job)
+    first = run(job, _collapsing_tools([]))
+    assert (first["minutes_transcribed"], first["minutes_cached"]) == (30.0, 0.0)
+    (chunk,) = (job.data / "transcript").glob("*-0000000.json")
+    chunk.write_text('[{"start": 10.0, "end": 66.0, "text": "uh uh uh"}]', encoding="utf-8")
+    calls = []
+    second = run(job, _collapsing_tools(calls))
+    assert calls == [10.0, 38.0]
+    assert (second["minutes_transcribed"], second["minutes_cached"]) == (0.9, 29.1)

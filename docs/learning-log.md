@@ -2516,3 +2516,11 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   passed, 5 rounds each. The first version of the test took 85 s to fail, because it kept knocking on a closed port.
 - **Concept: alive is not the same as reachable.** A process check said the app was up. Only asking it for a page showed
   the truth, which is why health checks make a request.
+
+## 2026-12-30: transcription failed and said nothing
+
+- **Failed: Whisper returned one segment of up to about 295 s holding about 6 words,** where people were talking. It was
+  cached as a normal result, so the scenes in it were never found.
+- **Numbers:** 35 stretches, about 75 minutes of the 22-hour video. Five of them had been redone by hand.
+- **Fix:** a segment over 40 s with under 0.2 words a second is transcribed again in 28 s pieces (ADR 0152).
+- **Concept: a successful call is not a good result.** Check what a model returned before caching it as the answer.
