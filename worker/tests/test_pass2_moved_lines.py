@@ -4,6 +4,7 @@ import hashlib
 import json
 import shutil
 
+import pytest
 from fleet_worker.pass2 import bundle, config
 from pass2_fixtures import make_chapter, write
 
@@ -114,3 +115,24 @@ def test_a_renumbered_scene_keeps_its_moved_lines(tmp_path):
     move(data, scene="ch1-s009")
     ch, _ = build(data, table, "ch1-s002")
     assert times(ch, "demo_002") == [("ch1-s002", 3, 105.0), ("ch1-s002", 4, 108.0)]
+
+
+def test_a_scene_id_that_names_another_event_is_not_used(tmp_path):
+    data, table = two_scenes(tmp_path)
+    move(data, scene="ch1-s003")  # demo_003's now
+    ch = bundle.load_chapter(data, "ch1", table)
+    assert times(ch, "demo_002") == [("ch1-s002", 3, 105.0), ("ch1-s002", 4, 108.0)]
+    confirmed = doc(data / "ch1" / "borders.confirmed.json")
+    confirmed["scenes"] = [s for s in confirmed["scenes"] if s["event"] != "demo_002"]
+    write(data / "ch1" / "borders.confirmed.json", confirmed)
+    ch = bundle.load_chapter(data, "ch1", table)
+    assert [x for x in ch.lines if x["scene"] == "ch1-s003" and x["event"] == "demo_002"] == []
+    assert times(ch, "demo_002") == []
+
+
+@pytest.mark.parametrize("damage", ["{not json", "[]", '{"events": {"demo_002": 1}}'])
+def test_a_mirror_that_cannot_be_read_stops_the_run(tmp_path, damage):
+    data, table = two_scenes(tmp_path)
+    (data / "ch1" / "lines.moved.json").write_text(damage, encoding="utf-8")
+    with pytest.raises(bundle.ChapterError, match="lines.moved.json"):
+        bundle.load_chapter(data, "ch1", table)

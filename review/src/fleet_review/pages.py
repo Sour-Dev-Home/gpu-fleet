@@ -14,8 +14,8 @@ from urllib.parse import quote
 from . import pass2rules
 from .leftovers import Leftover, clock, secs
 from .media import snap
-from .state import STAGES, CardState, Progress, QueueItem, SceneView
-from .store import Correction
+from .state import PLACED, STAGES, CardState, Progress, QueueItem, SceneView
+from .store import UNDOES, Correction
 
 _STATIC = resources.files("fleet_review").joinpath("static")
 TYPES = {".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2"}
@@ -1207,7 +1207,6 @@ HISTORY_HOW = (
     "<p>Every correction is kept. Revert takes the value before it back; the revert is a new row, so nothing is "
     "lost.</p>"
 )
-UNDO_REASON = re.compile(r"undoes revert #\d+")
 
 
 def fine_clock(t: float) -> str:
@@ -1286,11 +1285,12 @@ def history_page(scene: str, corrections: list[Correction]) -> str:
         return f"<td class=v>{esc(_held(c.target, c.value) or 'a change')}<span class=json>{raw}</span></td>"
 
     def why(c: Correction) -> str:
-        return (
-            "undid a revert" if c.reason and UNDO_REASON.fullmatch(c.reason) else (c.reason or "")
-        )
+        return "undid a revert" if c.reason and UNDOES.fullmatch(c.reason) else (c.reason or "")
 
     def action(c: Correction) -> str:
+        # a move's two confirmations go back with its "Moved here" row, never alone (ADR 0153)
+        if c.id in live and c.reason == PLACED and c.target.startswith("border."):
+            return f"<span class=in-effect>{pill('ok', 'in effect')}</span>"
         if c.id in live:
             # the names keep their own Undo (the server answers 400): no toast Undo for them
             no_undo = " data-no-undo" if c.target == "names" else ""

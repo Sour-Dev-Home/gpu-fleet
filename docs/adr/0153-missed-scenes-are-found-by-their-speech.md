@@ -29,15 +29,23 @@ at the wrong time, looked worthless there and were removed: 16 of 22 lines of on
 
 ### What a click writes
 5. **One `scene.place` row** in `corrections.db` (event, times, the lines heard there) and the two border
-   confirmations on it, in one transaction. Undo reverts them; History shows it as "Moved here".
+   confirmations on it, in one transaction. **The three go back together:** the toast's Undo reverts each, and History
+   offers Revert only on "Moved here", which reverts all three (and its Undo restores them). A confirmation reverted
+   alone would leave its partner hiding the approval before the move.
 6. **It applies over `borders.json`**, by scene id and event, else by event, so a segmenter re-run does not undo it. An
    event with no scene gets `<chapter>-mNNN`, counted over every place row ever written; the segmenter counts `-s` only.
-7. **A place newer than a drop brings the scene back**, so Undo of "Bring back here" drops it again.
+   Names are written from the same placed scenes, dropped ones included (0150).
+7. **A place newer than a drop brings the scene back**, so Undo of "Bring back here" drops it again. A row an Undo
+   restored is as old as the row it copies, so restoring a move made before a drop does not bring the scene back.
 8. **Line times are a mirror, `<chapter>/lines.moved.json`**, replacing that event's entries of `lines.json` in every
    reader: the app, the lost-line check (0151) and Pass 2. `lines.json` is not edited: its hash is what `boxes.json` is
    matched by, so changing it would change every scene's Pass 2 input. A moved event's boxes and heard text are ignored.
-9. **A card made at the old place is not exported.** The row holds the hash of the `pass2.json` there was; while that
-   file is unchanged, export says the scene must be described again. Shots are recut by the usual window check (0110).
+   An entry's scene id counts only for its own event; else the scene that holds the event takes the lines. The app
+   writes a mirror it cannot read again from `corrections.db`; Pass 2, which has no log, stops with an error.
+9. **A card made at another place is not exported.** Every place row and its revert holds the hash of the `pass2.json`
+   there was, which tells where that file was made: at the old place before a move, or at the new one before its
+   revert. While the scene is somewhere else, it counts as not written, export gives the reason, and no card goes out.
+   A hand-made file is only held back, so no run overwrites it. Shots are recut by the usual window check (0110).
 10. A move's border rows do not count as "the last border you saved" (0092), so no neighbour is flagged and Undo gives
     the queue back as it was.
 11. Calibration takes no sample from a confirmed scene whose first line was aligned outside it.
@@ -46,6 +54,10 @@ at the wrong time, looked worthless there and were removed: 16 of 22 lines of on
 - A chapter found before this has no `missed.json`: run `fleet-segment missed` once.
 - A moved scene's old time becomes a leftover.
 - Adding a scene changes the chapter's scene order, as "Make it a scene" does.
+- A move changes story order, so the scene editor's "may be out of date" flag can appear on a hand-made scene between
+  the old and new place. The names allowed there really did change. Its text is not touched.
+- After History's Revert and its Undo, a border saved since the move still counts: the move's own confirmation of that
+  border stays reverted.
 
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |
@@ -61,6 +73,7 @@ at the wrong time, looked worthless there and were removed: 16 of 22 lines of on
 ## Not covered
 - Time before the chapter's first scene or after its last is no leftover, so nothing is offered there.
 - Skipped time is not searched.
+- "Another place" means another start or end: the same scene moved again with other slider values is described again.
 - A scene written on its Pass 2 page but not yet by `export` shows no warning on the page; export names it.
 
 ## Alternatives considered

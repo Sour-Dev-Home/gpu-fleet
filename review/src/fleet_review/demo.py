@@ -13,7 +13,7 @@ from itertools import pairwise
 from pathlib import Path
 
 from . import names, pass2rules
-from .sources import border_sha, load_scenes
+from .sources import border_sha, story_scenes
 from .store import Store
 
 MARKER = ".fleet-review-demo"
@@ -674,7 +674,7 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
         names.migrate_chapter(data, store, "d1", data / "table")
         # then the views as the page computes them: the table's speakers with no record row are guarded in d1 too
         # (ADR 0085, re-review N1), so the demo does not open on an "out of date" file
-        names.mirror(data, store, data / "table", load_scenes(data))
+        names.mirror(data, store, data / "table", story_scenes(data, store))
         _seed(store, {s["scene"]: border_sha(s) for s in SCENES})
     finally:
         store.close()

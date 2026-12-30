@@ -312,13 +312,14 @@ def _moved(ch: Path) -> dict:
 
 def _moved_lines(lines: list[dict], moved: dict, scenes: list[dict]) -> list[dict]:
     """lines.json's entries with every moved event's replaced by those of its new place, under the confirmed scene
-    that holds it (a segmenter re-run may have renumbered it)."""
-    ids = {s["scene"] for s in scenes}
+    that holds it (a segmenter re-run may have renumbered it). With none, they are left out."""
+    event_of = {s["scene"]: s.get("event") for s in scenes}
     holder = {s.get("event"): s["scene"] for s in scenes}
     out = [x for x in lines if x.get("event") not in moved]
     for event, m in moved.items():
-        name = m["scene"] if m["scene"] in ids else holder.get(event, m["scene"])
-        out += [{**x, "scene": name, "event": event} for x in m["lines"]]
+        name = m["scene"] if event_of.get(m["scene"]) == event else holder.get(event)
+        if name is not None:
+            out += [{**x, "scene": name, "event": event} for x in m["lines"]]
     return out
 
 

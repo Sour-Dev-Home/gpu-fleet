@@ -2,14 +2,20 @@
 ids and times only; missed.json is what fleet-segment writes."""
 
 import json
+import re
 
+import pytest
 from conftest import write_borders
-from fleet_review import cli, lostlines
+from fleet_review import cli, lostlines, names, pass2review, pipeline_state
 from fleet_review import leftovers as lv
 from fleet_review.chapter import load_run
-from fleet_review.sources import load_scenes
+from fleet_review.runner import Runner
+from fleet_review.sources import PLACE, apply_moved, canonical_sha, load_scenes
 from fleet_review.state import scene_views
+from test_bible import draft
 from test_mod_cards import on_disk, reviewed
+from test_names import write_table
+from test_names_app import _client as names_client
 
 S = "ch1-s002"
 EVENT = "e01_007_001"
@@ -305,3 +311,314 @@ def test_no_missed_file_or_a_damaged_or_old_one_suggests_nothing(client, data, s
     write_missed(data, sighting(), source="0" * 64)  # another video's
     assert "is heard here" not in page(client, data, store)
     assert client.get("/chapter/ch1").status_code == 200
+
+
+# --- names.json reads the placed scenes (ADR 0153) ---
+
+
+def named(data, store, *speakers, rows):
+    """A names record and a script table, and the app that writes names.json from them."""
+    write_table(data, rows)
+    record = {"speakers": list(speakers), "shared_forms": []}
+    names.save(data, store, record, {"action": "test"}, producer="test")
+    return names_client(data, store)
+
+
+def speaker(name, event, order):
+    return {"speaker": name, "box": "???", "forms": [], "kind": "name",
+            "known_from": {"event": event, "order": order}, "decided_by": "maintainer"}  # fmt: skip
+
+
+def said(event, order, name):
+    return {"scene": event, "order": order, "text": "Row on.", "speakerName": name}
+
+
+def rewrite(client, store):
+    body = {"based_on": canonical_sha(names.current(store)[0]), "action": "rewrite"}
+    return client.post("/api/names", json=body)
+
+
+def shown_from(data, name):
+    view = json.loads((data / "ch1" / "names.json").read_text("utf-8"))
+    return next(x["shown_from"] for x in view["speakers"] if x["speaker"] == name)
+
+
+def place(store, data, scene_, event, start, end):
+    """A place row as a click writes it, for orders no leftover can offer."""
+    value = {"chapter": "ch1", "event": event, "kind": "evt", "start": start, "end": end,
+             "was": None, "lines": [], "described": None}  # fmt: skip
+    store.add(scene_, PLACE, "set", value, based_on=sha(data), producer="fleet-review")
+
+
+def test_names_json_can_name_a_reveal_in_an_added_scene(client, data, store):
+    setup(data, sighting("e01_099_001"))
+    assert apply(client, data, store, event="e01_099_001").status_code == 200
+    app = named(data, store, speaker("Pell", "e01_099_001", 99),
+                rows=[said("e01_099_001", 99, "Pell")])  # fmt: skip
+    assert rewrite(app, store).json()["views"] == {"ch1": "written"}
+    assert shown_from(data, "Pell") == {"scene": "ch1-m001", "order": 99}
+    # and the names page agrees with what it wrote
+    assert "out of date" not in app.get("/names").text
+
+
+def test_a_name_from_an_earlier_chapter_is_known_from_the_scene_a_move_put_first(data, store):
+    setup(data, scenes=[scene("ch1-s001", "e01_006_001", 100.0, 120.0), *SCENES[1:]])
+    place(store, data, S, EVENT, 40.0, 75.0)
+    app = named(data, store, speaker("Pell", "e00_001_001", 1),
+                rows=[said("e00_001_001", 1, "Pell"), said(EVENT, 1, "Pell")])  # fmt: skip
+    assert rewrite(app, store).status_code == 200
+    assert shown_from(data, "Pell") == {"scene": S, "order": 0}
+    assert "out of date" not in app.get("/names").text
+
+
+def test_names_json_is_unchanged_in_a_chapter_with_no_moves_or_drops(data, store):
+    setup(data)
+    app = named(data, store, speaker("Pell", EVENT, 1), rows=[said(EVENT, 1, "Pell")])
+    names.mirror(data, store, data / "table", load_scenes(data))
+    before = (data / "ch1" / "names.json").read_bytes()
+    (data / "ch1" / "names.json").unlink()
+    assert rewrite(app, store).status_code == 200
+    assert (data / "ch1" / "names.json").read_bytes() == before
+
+
+# --- Undo of a move is exact (ADR 0153) ---
+
+
+def history_buttons(client, scene_=S):
+    """{target: revert id} for each Revert button History offers."""
+    out = {}
+    for section in client.get(f"/history/{scene_}").text.split("data-target='")[1:]:
+        for found in re.findall(r"data-revert='(\d+)'", section):
+            out[section.split("'", 1)[0]] = int(found)
+    return out
+
+
+def take_back(client, r, path):
+    """The move undone, by the toast's Undo or by History's Revert. The place row's revert id."""
+    if path == "history":
+        ids = [history_buttons(client)["scene.place"]]
+    else:
+        ids = list(reversed(r.json()["recorded"]))
+    for i in ids:
+        got = client.post(f"/api/correction/{i}/revert")
+        assert got.status_code == 200, got.text
+    return got.json()["recorded"][0]
+
+
+def restore(client, revert_id):
+    got = client.post(f"/api/correction/{revert_id}/undo")
+    assert got.status_code == 200, got.text
+
+
+def drop_(client, on=True):
+    assert client.post(f"/api/scene/{S}/drop", json={"on": on}).status_code == 200
+
+
+def confirm_(client, scene_=S):
+    r = client.post(f"/api/scene/{scene_}/borders", json={"action": "confirm"})
+    assert r.status_code == 200
+
+
+both = pytest.mark.parametrize("path", ["toast", "history"])
+
+
+def test_history_offers_one_revert_for_a_move(client, data, store):
+    setup(data)
+    apply(client, data, store)
+    assert list(history_buttons(client)) == ["scene.place"]
+
+
+@both
+def test_confirm_move_revert_keeps_the_earlier_approval(client, data, store, path):
+    setup(data)
+    confirm_(client)
+    before = snapshot(client)
+    r = apply(client, data, store)
+    moved = snapshot(client)
+    revert_id = take_back(client, r, path)
+    assert snapshot(client) == before
+    assert not (data / "ch1" / "lines.moved.json").exists()
+    restore(client, revert_id)
+    assert snapshot(client) == moved
+
+
+@both
+def test_a_drop_holds_when_the_revert_of_an_earlier_move_is_undone(client, data, store, path):
+    setup(data)
+    r = apply(client, data, store)
+    drop_(client)
+    dropped = snapshot(client)
+    restore(client, take_back(client, r, path))
+    assert S not in shown(data, store)[1]
+    assert snapshot(client) == dropped
+    drop_(client, on=False)
+    v = shown(data, store)[1][S]
+    assert (v.start.value, v.end.value, v.reviewed, v.stale) == (40.0, 75.0, True, False)
+
+
+@both
+def test_reverting_the_second_of_two_moves_gives_the_first(client, data, store, path):
+    setup(data)
+    # the first move is trimmed to hold none of its lines, so the scene is offered a second time
+    assert apply(client, data, store, start=40, end=41.5).status_code == 200
+    first = snapshot(client)
+    r = apply(client, data, store, at=1)
+    assert r.status_code == 200, r.text
+    second = snapshot(client)
+    revert_id = take_back(client, r, path)
+    assert snapshot(client) == first
+    restore(client, revert_id)
+    assert snapshot(client) == second
+
+
+@both
+def test_drop_bring_back_at_a_new_place_then_revert_drops_it_again(client, data, store, path):
+    setup(data)
+    confirm_(client)
+    drop_(client)
+    dropped = snapshot(client)
+    r = apply(client, data, store)
+    back = snapshot(client)
+    revert_id = take_back(client, r, path)
+    assert snapshot(client) == dropped
+    restore(client, revert_id)
+    assert snapshot(client) == back
+
+
+def test_a_save_made_after_a_move_survives_revert_and_its_undo(client, data, store):
+    setup(data)
+    r = apply(client, data, store)
+    body = {"action": "save", "start": 41, "end": 70}
+    assert client.post(f"/api/scene/{S}/borders", json=body).status_code == 200
+    saved = snapshot(client)
+    restore(client, take_back(client, r, "history"))
+    assert snapshot(client) == saved
+
+
+# --- a pass2.json made at another place (ADR 0153) ---
+
+
+def describe(data, store, **extra):
+    """A new pass2.json for the scene, reviewed."""
+    reviewed(data, store)
+    path = data / S / "pass2.json"
+    doc = json.loads(path.read_text("utf-8")) | extra
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    _, got = pass2review.load_v2(data / S)
+    texts = [{k: e[k] for k in ("id", "brief", "full")} for e in doc["entries"]]
+    store.add(S, pass2review.TEXTS, "confirm", {"entries": texts}, based_on=got)
+    marks = {"box:demo_002:3": {"model": "detail", "confirmed": "essential"}}
+    store.add(S, pass2review.IMPORTANCE_T, "set",
+              {"model": doc["model"], "prompt_version": doc["prompt_version"], "entries": marks},
+              based_on=got)  # fmt: skip
+    return path
+
+
+def card_facts(data, store):
+    got = pipeline_state.facts(data, "ch1", store, Runner(data, env={}), lambda s: False)
+    done = {k: {i["scene"]: i["done"] for i in got[k].items}[S] for k in ("pass2", "export")}
+    return done, got["export"].note or ""
+
+
+def export_(data, capsys):
+    capsys.readouterr()
+    assert cli.main(["export", "--data", str(data)]) == 0
+    return capsys.readouterr().out
+
+
+def ready(client, data, store, **extra):
+    setup(data)
+    confirm_(client, "ch1-s001")
+    confirm_(client)
+    return describe(data, store, **extra)
+
+
+def test_a_moved_written_scene_is_to_be_written_again_and_says_why(client, data, store, capsys):
+    ready(client, data, store)
+    export_(data, capsys)
+    assert card_facts(data, store)[0] == {"pass2": 1, "export": 1}
+    apply(client, data, store)
+    done, note = card_facts(data, store)
+    assert done == {"pass2": 0, "export": 0}
+    assert f"{S}: it was described at its old place" in note
+
+
+def test_a_moved_hand_made_scene_is_not_to_be_written_but_is_held_back(client, data, store, capsys):
+    path = ready(client, data, store, producer="hand")
+    before = path.read_bytes()
+    apply(client, data, store)
+    done, note = card_facts(data, store)
+    assert done == {"pass2": 1, "export": 0}
+    assert f"{S}: it was described at its old place" in note
+    assert "described at its old place" in export_(data, capsys)
+    assert on_disk(data) == [] and path.read_bytes() == before
+
+
+@both
+def test_a_card_described_at_a_reverted_place_is_not_exported(client, data, store, capsys, path):
+    ready(client, data, store)
+    r = apply(client, data, store)
+    describe(data, store, model="m:2")
+    export_(data, capsys)
+    assert on_disk(data) == [EVENT]
+    revert_id = take_back(client, r, path)
+    assert "described at its old place" in export_(data, capsys)
+    assert on_disk(data) == []
+    assert card_facts(data, store)[0] == {"pass2": 0, "export": 0}
+    restore(client, revert_id)  # moved again: it was made there
+    export_(data, capsys)
+    assert on_disk(data) == [EVENT]
+
+
+@both
+def test_a_move_taken_back_before_a_new_description_holds_nothing(
+    client, data, store, capsys, path
+):
+    ready(client, data, store)
+    take_back(client, apply(client, data, store), path)
+    assert "described at its old place" not in export_(data, capsys)
+    assert on_disk(data) == [EVENT]
+
+
+# --- moved lines and the mirror (ADR 0153) ---
+
+
+def moved_mirror(data, scene_, event=EVENT):
+    doc = {"events": {event: {"scene": scene_, "lines": heard(42.0)}}}
+    (data / "ch1" / "lines.moved.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+def placed_in(data):
+    return [x["scene"] for x in apply_moved(data / "ch1", OLD) if x["t"] == 42.0]
+
+
+def test_a_moved_line_s_scene_id_counts_only_for_its_own_event(data):
+    setup(data)
+    moved_mirror(data, "ch1-s001")  # another event's scene now
+    assert placed_in(data) == [S]
+    moved_mirror(data, "ch1-s001", "e01_099_001")  # and no scene holds the event
+    assert placed_in(data) == []
+    moved_mirror(data, "ch1-m001", "e01_099_001")  # an added scene is not in borders.json
+    assert placed_in(data) == ["ch1-m001"]
+
+
+@pytest.mark.parametrize("damage", ["{not json", "[]", '{"events": {"e01_007_001": 1}}'])
+def test_a_damaged_mirror_is_rebuilt_from_the_log(client, data, store, damage):
+    setup(data)
+    apply(client, data, store)
+    path = data / "ch1" / "lines.moved.json"
+    good = path.read_bytes()
+    draft(data / "ch1")
+    for url in ("/api/chapter/ch1", "/chapter/ch1/bible"):
+        path.write_text(damage, encoding="utf-8")
+        assert client.get(url).status_code == 200, url
+        assert path.read_bytes() == good
+
+
+def test_two_overlapping_offers_split_between_their_strong_lines(client, data, store):
+    first = sighting(end=100.0)
+    second = sighting("e01_099_001", 60.0, 150.0, heard(75.0, 110.0, 140.0), of=3)
+    setup(data, first, second)
+    html = page(client, data, store)
+    assert "data-start='40.000' data-end='72.000'" in html
+    assert "data-start='72.000' data-end='150.000'" in html

@@ -55,6 +55,7 @@ from .sources import (
     load_card_draft,
     load_scenes,
     place_entry,
+    story_scenes,
     validate_card,
     write_moved,
 )
@@ -293,7 +294,8 @@ def create_app(
         table, an unreadable table, lines or borders, or a chapter the table has no rows for refuses the change (400,
         nothing logged), so no logged change can leave a stale view."""
         try:
-            chapters, by, captured, every = names.inputs(data, table, load_scenes(data))
+            scenes = story_scenes(data, store)
+            chapters, by, captured, every = names.inputs(data, table, scenes)
             if every is None:
                 raise HTTPException(400, names.no_table(data, table))
             return names.build_views(record, chapters, by, captured, every=every)
@@ -308,7 +310,7 @@ def create_app(
         def model():
             if not got:
                 try:
-                    got.append((names_model(all_scenes()), None))
+                    got.append((names_model(story_scenes(data, store)), None))
                 except SourceError as e:
                     got.append((None, e))
             value, error = got[0]
@@ -1146,6 +1148,59 @@ def create_app(
         n = max((int(m.group(1)) for x in used if (m := pat.fullmatch(x))), default=0)
         return f"{chapter}-m{n + 1:03d}"
 
+    def pass2_sha(scene: str) -> str | None:
+        """What a place row and its revert keep of the pass2.json there is now (sources.made_elsewhere)."""
+        path = data / scene / "pass2.json"
+        return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+
+    def move_confirms(put) -> list:
+        """The border confirmations made with a place row: add_many numbered them right after it."""
+        out = []
+        for row in (store.get(put.id + 1), store.get(put.id + 2)):
+            if row is None or row.scene != put.scene or row.reason != PLACED:
+                break
+            if row.target not in ("border.start", "border.end"):
+                break
+            out.append(row)
+        return out
+
+    def revert_move(put):
+        """A move is three rows, and History reverts them as one (ADR 0153): a border confirmation left alone would
+        go on hiding the approval before it. The place row's revert."""
+        with LEFTOVER_LOCK:
+            undone = {c.supersedes for c in store.history(put.scene) if c.kind == "revert"}
+            if put.id in undone:
+                raise HTTPException(400, f"correction {put.id} is already reverted")
+            rows = [put, *(c for c in move_confirms(put) if c.id not in undone)]
+            seen = {"described": pass2_sha(put.scene)}
+            return store.add_many(
+                [{"scene": c.scene, "target": c.target, "kind": "revert",
+                  "value": seen if c.target == PLACE else None, "supersedes": c.id} for c in rows]
+            )[0]  # fmt: skip
+
+    def restore_move(undone_by):
+        """History's Undo of that: the three rows again. A border row that a later save was hiding stays reverted,
+        so the save still counts. The place row's copy."""
+        with LEFTOVER_LOCK:
+            put = store.get(undone_by.supersedes)
+            newest = [c for c in store.history(put.scene) if c.target == PLACE][-1]
+            if newest.id != undone_by.id:
+                raise HTTPException(409, "changed since: reload")
+            copies = [(put, {**put.value, "described": pass2_sha(put.scene)})]
+            for c in move_confirms(put):
+                last = [x for x in store.history(c.scene) if x.target == c.target][-1]
+                if last.kind != "revert" or last.supersedes != c.id:
+                    raise HTTPException(409, "changed since: reload")
+                now = store.effective(c.scene, c.target)
+                if now is None or now.id < c.id:
+                    copies.append((c, c.value))
+            return store.add_many(
+                [{"scene": c.scene, "target": c.target, "kind": c.kind, "value": value,
+                  "based_on": c.based_on, "producer": c.producer,
+                  "reason": f"undoes revert #{undone_by.id}" if c.target == PLACE else PLACED}
+                 for c, value in copies]
+            )[0]  # fmt: skip
+
     def place_scene(chapter: str, lo, scenes, views, body: dict) -> dict:
         """ "Move it here", "Bring it back here", "Add it here" (ADR 0153): one place row and the two border
         confirmations on it, in one transaction, so the toast's Undo restores the state exactly."""
@@ -1162,8 +1217,7 @@ def create_app(
         elif s.action == "back":
             was = [drops(store)[scene].start, drops(store)[scene].end]
         sha = next(x.source_sha256 for x in scenes if x.chapter == chapter)
-        card = data / scene / "pass2.json"
-        described = hashlib.sha256(card.read_bytes()).hexdigest() if card.is_file() else None
+        described = pass2_sha(scene)
         value = {"chapter": chapter, "event": s.event, "kind": s.kind, "start": start, "end": end,
                  "was": was, "lines": list(s.lines), "described": described}  # fmt: skip
         based_on = border_sha(place_entry(scene, s.event, s.kind, start, end))
@@ -1230,6 +1284,10 @@ def create_app(
                 except Exception as e:  # noqa: BLE001 - any write failure: the log has the row
                     return _names_unfinished(data, c.id, names.current(store)[0], e)
             return JSONResponse({"recorded": [c.id]})
+        if c0 is not None and c0.target == PLACE and c0.kind != "revert":
+            c = revert_move(c0)
+            mirror_places_after(c0)
+            return JSONResponse({"recorded": [c.id]})
         try:
             c = store.revert(correction_id)
         except KeyError as e:
@@ -1246,6 +1304,10 @@ def create_app(
         r0 = store.get(correction_id)
         if r0 is not None and r0.target == names.TARGET:
             raise HTTPException(400, "the names keep their own Undo")
+        if r0 is not None and r0.target == PLACE and r0.kind == "revert":
+            c = restore_move(r0)
+            mirror_places_after(c)
+            return JSONResponse({"recorded": [c.id]})
         try:
             c = store.undo_revert(correction_id)
         except KeyError as e:
@@ -1265,7 +1327,7 @@ def create_app(
                 raise HTTPException(
                     409, "no names record yet: run fleet-review names-migrate --chapter ch1"
                 )
-            scenes = load_scenes(data)
+            scenes = story_scenes(data, store)
             if table is None:
                 raise HTTPException(400, names.no_table(data, table))
             if body.get("based_on") != canonical_sha(record):
@@ -1319,7 +1381,7 @@ def create_app(
         `decide`: a row id to put on the card (the table's "decide it in the card"), when that name is to decide."""
         if names.current(store)[0] is None:
             return pages.names_page({"migrated": False, "has_table": table is not None})
-        scenes = load_scenes(data)
+        scenes = story_scenes(data, store)
         try:
             model = names_model(scenes)
         except SourceError as e:  # a broken table: the page says so, never a 500
@@ -1427,7 +1489,7 @@ def create_app(
         """Why a chapter has no names.json, from the names page's own view (ADR 0070): most often a speaker who talks
         here is undecided, and the view waits for that decision."""
         try:
-            model = names_model(load_scenes(data))
+            model = names_model(story_scenes(data, store))
         except (SourceError, names.RecordError):
             model = None
         view = model[5].get(chapter) if model else None
@@ -2144,7 +2206,7 @@ def create_app(
     def names_stale(chapter: str) -> bool:
         """names.json is not what the names log says (names.on_disk): Pass 2 would write from the old one."""
         try:
-            model = names_model(load_scenes(data))
+            model = names_model(story_scenes(data, store))
         except (SourceError, names.RecordError):
             return False  # unknown: the names page says why
         view = model[5].get(chapter) if model else None

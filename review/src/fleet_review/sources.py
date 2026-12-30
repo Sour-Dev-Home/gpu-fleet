@@ -5,6 +5,7 @@
 - `<data>/<scene>/card-draft.json`: a card job's draft, `{"producer", "frame_times", "card"}`.
 """
 
+import contextlib
 import csv
 import hashlib
 import json
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import files
-from .store import Correction, Store
+from .store import Correction, Store, origin
 
 TIMES_OF_DAY = ("day", "night", "dusk-dawn", "indoors", "unclear")
 CARD_KEYS = {"time_of_day", "setting", "lighting", "recurring_people", "recurring_objects"}
@@ -139,13 +140,48 @@ def place_entry(scene: str, event: str, kind: str, start: float, end: float) -> 
     return {"scene": scene, "event": event, "kind": kind, "start": start, "end": end}
 
 
-def drops(store: Store) -> dict[str, Drop]:
-    """Every scene with a drop row that no revert undid and no later place brought back (ADR 0153)."""
+def made_elsewhere(data: Path, store: Store, scene: str) -> bool:
+    """The scene's pass2.json was made with its event at another place than it has now (ADR 0153). Every place row
+    and its revert holds the hash of the pass2.json there was then, which was made where the event was until then."""
     history = store.history()
-    back = {c.scene: c.id for c in _live_rows(history, PLACE)}
+    rows = [c for c in history if c.target == PLACE]
+    path = data / scene / "pass2.json"
+    if not rows or not path.is_file():
+        return False
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    by_id = {c.id: c for c in rows}
+    live: dict[tuple, dict[int, tuple]] = {}  # (chapter, event) -> {place row id: (start, end)}
+
+    def at(key: tuple) -> tuple | None:  # None: where the machine put it
+        return live[key][max(live[key])] if live.get(key) else None
+
+    made = None
+    for c in rows:
+        try:
+            v = by_id[c.supersedes].value if c.kind == "revert" else c.value
+            key = (v["chapter"], v["event"])
+            if made is None and isinstance(c.value, dict) and c.value.get("described") == sha:
+                made = (key, at(key))
+            if c.kind == "revert":
+                live.get(key, {}).pop(c.supersedes, None)
+            else:
+                live.setdefault(key, {})[c.id] = (v["start"], v["end"])
+        except (KeyError, TypeError):
+            continue  # a malformed row places nothing
+    return made is not None and at(made[0]) != made[1]
+
+
+def drops(store: Store) -> dict[str, Drop]:
+    """Every scene with a drop row that no revert undid and no later place brought back (ADR 0153). A row restored
+    by an Undo counts from when the row it copies was made."""
+    history = store.history()
+    by_id = {c.id: c for c in history}
+    back: dict[str, int] = {}
+    for c in _live_rows(history, PLACE):
+        back[c.scene] = max(origin(c, by_id), back.get(c.scene, 0))
     out = {}
     for c in _live_rows(history, DROP):
-        if c.id < back.get(c.scene, 0):
+        if origin(c, by_id) < back.get(c.scene, 0):
             continue
         v = c.value if isinstance(c.value, dict) else {}
         try:
@@ -228,9 +264,26 @@ def moved_events(folder: Path) -> dict:
     except FileNotFoundError:
         return {}
     events = doc.get("events") if isinstance(doc, dict) else None
-    if not isinstance(events, dict):
-        raise ValueError(f"{MOVED} has no events")  # noqa: TRY004 (a damaged file, like bad JSON)
+    if not isinstance(events, dict) or not all(
+        isinstance(m, dict)
+        and isinstance(m.get("scene"), str)
+        and isinstance(m.get("lines"), list)
+        and all(isinstance(x, dict) for x in m["lines"])
+        for m in events.values()
+    ):
+        raise ValueError(f"{MOVED}: events are {{scene, lines}}")
     return events
+
+
+def _heal_moved(data: Path, store: Store) -> None:
+    """A lines.moved.json that cannot be read is written again from the log it mirrors (ADR 0153). One that cannot
+    be written either stays, and its readers say so."""
+    for path in data.glob(f"*/{MOVED}"):
+        try:
+            moved_events(path.parent)
+        except (OSError, ValueError):
+            with contextlib.suppress(OSError):
+                write_moved(path.parent, store)
 
 
 def apply_moved(folder: Path, lines: list[dict]) -> list[dict]:
@@ -240,11 +293,18 @@ def apply_moved(folder: Path, lines: list[dict]) -> list[dict]:
     if not events:
         return lines
     doc = json.loads((folder / "borders.json").read_text(encoding="utf-8"))
-    ids = {s["scene"] for s in doc["scenes"]}
+    event_of = {s["scene"]: s.get("event") for s in doc["scenes"]}
     holder = {s.get("event"): s["scene"] for s in doc["scenes"]}
     out = [x for x in lines if x.get("event") not in events]
     for event, m in events.items():
-        name = m["scene"] if m["scene"] in ids else holder.get(event, m["scene"])
+        if event_of.get(m["scene"]) == event:
+            name = m["scene"]
+        elif event in holder:
+            name = holder[event]
+        elif m["scene"] not in event_of:
+            name = m["scene"]  # an added scene: it is not in borders.json
+        else:
+            continue  # its id names another event now
         out += [{**x, "scene": name, "event": event} for x in m["lines"]]
     return out
 
@@ -293,11 +353,19 @@ def load_scenes(
         if isinstance(doc, dict) and {"chapter", "source", "source_sha256"} <= doc.keys():
             docs[str(doc["chapter"])] = doc
     if store is not None:
+        _heal_moved(data, store)
         out += _leftover_scenes(docs, {s.scene for s in out}, store)
         out = mark_dropped(out, store)
         if not keep_dropped:
             out = [s for s in out if not s.dropped]
     return sorted(out, key=lambda s: (s.chapter, s.start))
+
+
+def story_scenes(data: Path, store: Store) -> list[SceneBorders]:
+    """What names are written and checked from: every placed scene where it is (ADR 0153), dropped ones still in the
+    story (ADR 0150). No leftovers: they hold no event."""
+    _heal_moved(data, store)
+    return apply_places(load_scenes(data), store)
 
 
 def _leftover_scenes(docs: dict[str, dict], taken: set[str], store: Store) -> list[SceneBorders]:

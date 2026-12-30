@@ -2566,3 +2566,11 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   42 s. Single matches against the whole script had pointed at unrelated events, hence 3 lines.
 - **Concept: keep a person's change beside a machine's output, not inside it.** The new line times live in their own
   file: a segmenter re-run cannot undo them, and no other scene's cache key changes.
+- **Failed in review: a new overlay reached only some readers.** The queue applied the moves; the names writer loaded
+  the scenes without the log, so it could hide a known name again or withhold the whole file. Now one loader serves
+  every names caller.
+- **Failed in review: Undo was exact from the toast and not from History.** A move is three rows and History reverted
+  one. And an Undo of a revert copies a row, so the copy looked newer than a drop made after the original.
+- **Failed in review: the guard compared one direction and one caller.** Export held back a card made at the old place;
+  the pipeline step did not know why, and a card made at the new place went out after the move was reverted.
+- **Concept: what a person does as one action must be undone as one, and a copied row keeps the age of its original.**

@@ -29,7 +29,8 @@ Three of them were later found to be real scenes that had been listed at the wro
 
 ## Consequences
 - Undo restores the earlier state exactly, saved borders included: only rows were added.
-- Callers that load scenes without the store still see dropped scenes; names are written from those.
+- Names are written from the scenes with moves applied ([0153](0153-missed-scenes-are-found-by-their-speech.md)) and
+  dropped scenes kept.
 - `lines.json` keeps the dropped scene's lines; the chapter view leaves them out.
 - **A drop changes what the next scene is sent** when a character's first scene is dropped: it gets `first_here: true`.
   A scene already written keeps its text, since a run from the app names only the scenes still to write

@@ -10,7 +10,14 @@ from pathlib import Path
 
 from . import bible, choices, files, listen, pass2review, pass2rules
 from .leftovers import stretches
-from .sources import SourceError, drops, load_card_draft, load_scenes, places, write_moved
+from .sources import (
+    SourceError,
+    drops,
+    load_card_draft,
+    load_scenes,
+    made_elsewhere,
+    write_moved,
+)
 from .state import card_state, confirmed, scene_views
 from .store import Store
 
@@ -122,6 +129,8 @@ def _scene_card_for(
         loaded = pass2review.load_v2(data / name)
         if loaded is None:
             return NOT_REVIEWED  # no v2 file (v1 drafts are never reshaped)
+        if made_elsewhere(data, store, name):  # ADR 0153: a card of other footage never goes out
+            return MOVED_SINCE
         if blocked and name in blocked:
             return blocked[name]
         doc, sha = loaded
@@ -368,16 +377,6 @@ def export(data: Path, store: Store) -> list[Path]:
             written.append(out)
     blocked = seen_blocks(data, store, scenes)
     cards = {name: _scene_card_for(data, name, store, blocked) for name in views}
-    for p in places(store):  # ADR 0153: a card made of the footage at the old place never goes out
-        path = data / p.scene / "pass2.json"
-        at_old_place = (
-            p.scene in cards
-            and p.described
-            and path.is_file()
-            and hashlib.sha256(path.read_bytes()).hexdigest() == p.described
-        )
-        if at_old_place:
-            cards[p.scene] = MOVED_SINCE
     for name, card in cards.items():
         if isinstance(card, dict):
             out = data / name / "scene-card.json"

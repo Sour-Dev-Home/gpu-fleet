@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import listen, pass2rules
 from .chapter import chapter_dirs, load_run
-from .sources import SceneBorders, SourceError, canonical_sha, load_scenes
+from .sources import SceneBorders, SourceError, canonical_sha, story_scenes
 from .store import Correction, Store
 
 RECORD_PARTS = ("names", "names.json")
@@ -390,7 +390,7 @@ def save(data: Path, store: Store, record: dict, change: dict, *, producer: str,
 def migrate_chapter(data: Path, store: Store, chapter: str, table: Path | None) -> str:
     if current(store)[0] is not None:
         raise RecordError("the names record exists already; the names page owns it now")
-    scenes = load_scenes(data)
+    scenes = story_scenes(data, store)
     folder = chapter_dirs(data, scenes).get(chapter)
     if folder is None:
         raise RecordError(f"no chapter {chapter}")

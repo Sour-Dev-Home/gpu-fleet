@@ -137,12 +137,18 @@ def suggestions(
     return {address: _apart(found) for address, found in out.items()}
 
 
+def _strong(s: Suggestion) -> list[dict]:
+    return [y for y in s.lines if y["score"] >= STRONG and _inside(y, s.start, s.end)]
+
+
 def _apart(found: list[Suggestion]) -> list[Suggestion]:
-    """In time order, two that overlap meeting halfway."""
+    """In time order, two that overlap split between the first's last strong line and the second's first."""
     found = sorted(found, key=lambda s: s.start)
     for i in range(1, len(found)):
         a, b = found[i - 1], found[i]
         if a.end > b.start:
-            mid = round((a.end + b.start) / 2, 3)
+            last = max((y["end"] for y in _strong(a)), default=a.end)
+            first = min((y["t"] for y in _strong(b)), default=b.start)
+            mid = round(min(max((last + first) / 2, b.start), a.end), 3)
             found[i - 1], found[i] = replace(a, end=mid), replace(b, start=mid)
     return found
