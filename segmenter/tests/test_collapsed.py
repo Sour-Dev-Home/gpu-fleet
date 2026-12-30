@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import asdict
+from itertools import pairwise
 
 import pytest
 from fleet_segment.transcribe import CHUNK, Segment, cache_key, cached_chunk
@@ -141,15 +142,48 @@ def test_a_failing_second_try_leaves_a_valid_chunk_and_runs_again(tmp_path):
             raise RuntimeError("the model died")
         return [Segment(a + 1.0, a + 3.0, "several invented words")]
 
-    with pytest.raises(RuntimeError, match="died"):
-        read(tmp_path, fake([], [COLLAPSED, second], piece))
+    failed = []
+    got = cached_chunk(
+        tmp_path, KEY, 600.0, fake([], [COLLAPSED, second], piece), tmp_path / "v.mkv", failed
+    )
+    assert failed == [(second, "RuntimeError")]
     kept = on_disk(tmp_path)
     assert (
         len(kept) == 8 and kept[-1] == second
     )  # the first stretch is healed, the second untouched
+    assert got == kept
     calls = []
     read(tmp_path, fake(calls, []))
     assert calls == [(1000.0, 28.0), (1028.0, 28.0)]  # no whole chunk, not marked quiet
+
+
+def test_a_fresh_chunk_is_saved_before_its_first_second_try(tmp_path):
+    def stop(a, n):
+        raise KeyboardInterrupt  # Ctrl+C is not a failed try: the run stops
+
+    with pytest.raises(KeyboardInterrupt):
+        read(tmp_path, fake([], [BEFORE, COLLAPSED], stop))
+    assert on_disk(tmp_path) == [BEFORE, COLLAPSED]
+
+
+def test_a_neighbour_inside_the_stretch_is_not_heard_twice(tmp_path):
+    inside = Segment(700.0, 702.0, "the neighbour line")
+
+    def piece(a, n):
+        near = [Segment(700.1, 701.9, "the neighbour line")] if a <= 700.0 < a + n else []
+        return [Segment(a + 1.0, a + 3.0, "two words"), *near]
+
+    got = read(tmp_path, fake([], [COLLAPSED, inside], piece))
+    assert [s for s in got if s.text == inside.text] == [inside]
+    assert [s.start for s in got] == sorted(s.start for s in got) and len(got) == 8
+
+
+def test_a_piece_keeps_its_times_inside_itself(tmp_path):
+    got = read(
+        tmp_path, fake([], [COLLAPSED], lambda a, n: [Segment(a - 0.3, a + n + 0.4, "two words")])
+    )
+    assert got[0].start == 610.0 and got[-1].end == 805.0
+    assert all(a.end == b.start for a, b in pairwise(got))
 
 
 def test_a_damaged_quiet_marker_only_means_trying_again(tmp_path):

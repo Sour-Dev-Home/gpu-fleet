@@ -1073,6 +1073,10 @@ says so in the report (ADR 0109). Once you have confirmed scenes, do all the ste
   to go, `--model` (default `small`). Transcription stops one chunk after most of the chapter's last scene has been heard
   (60% of its voiced lines, at least 2). If that scene is badly heard it runs on to `--max-hours`, so set `--max-hours`
   near the chapter's length.
+- **Failed transcription (ADR 0152):** a stretch over 40 s with almost no words is transcribed again in short pieces, also
+  when its chunk is cached, so a cached run can take longer and needs the extra from step 2. Without it the run goes on,
+  and `notes` in the report names each stretch. Stretches with nothing more to hear are listed in
+  `transcript\*.quiet`; delete that file to try them again.
 - **Stale scenes:** fleet-review hashes only a scene's border fields (scene, event, kind, start, end; ADR 0050), so a
   confirmation goes stale only where the segmenter moved a border or changed the event or kind. New cuts, reasons or
   confidence do not. Re-confirm the stale ones. Stale scenes also leave

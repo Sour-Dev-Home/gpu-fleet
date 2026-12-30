@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import pytest
 from fleet_segment import pipeline
@@ -490,7 +491,8 @@ def test_run_prints_no_progress_unless_asked(job, monkeypatch, capsys):
 
 def _collapsing_tools(calls):
     """Chunk 0 comes back as one long stretch with three words; the second try hears line 1."""
-    heard = {0.0: [Segment(10.0, 66.0, "uh uh uh")], 10.0: HEARD[0.0], 600.0: HEARD[600.0]}
+    again = [Segment(s.start - 85.0, s.end - 85.0, s.text) for s in HEARD[0.0]]  # inside its piece
+    heard = {0.0: [Segment(10.0, 66.0, "uh uh uh")], 10.0: again, 600.0: HEARD[600.0]}
     return make_tools(calls, heard=heard)
 
 
@@ -504,3 +506,18 @@ def test_a_redone_stretch_counts_only_its_own_minutes_as_fresh(job):
     second = run(job, _collapsing_tools(calls))
     assert calls == [10.0, 38.0]
     assert (second["minutes_transcribed"], second["minutes_cached"]) == (0.9, 29.1)
+
+
+def test_a_failed_second_try_is_a_note_and_the_run_goes_on(job):
+    write_calibration(job)
+    good = _collapsing_tools([])
+
+    def transcriber(source, start, length):
+        if length < 600.0:
+            raise SegmentError("no transcribe extra")
+        return good.transcriber(source, start, length)
+
+    report = run(job, replace(good, transcriber=transcriber))
+    (note,) = [n for n in report["notes"] if "second try" in n]
+    assert "0:00:10" in note and "SegmentError" in note
+    assert "uh uh" not in note  # what was heard stays out of the report

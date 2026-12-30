@@ -33,8 +33,14 @@ def cache_key(source_sha256: str, model: str) -> str:
 
 
 def cached_chunk(
-    cache: Path, key: str, start: float, transcriber: Transcriber, source: Path
+    cache: Path,
+    key: str,
+    start: float,
+    transcriber: Transcriber,
+    source: Path,
+    failed: list[tuple[Segment, str]] | None = None,
 ) -> list[Segment]:
+    """One chunk's segments. `failed` collects the stretches whose second try raised, with the error's name."""
     path = cache / f"{key}-{int(start):07d}.json"
     segments = None
     if path.is_file():
@@ -49,7 +55,9 @@ def cached_chunk(
     if segments is None:
         segments = transcriber(source, start, CHUNK)
         _save(path, segments)
-    return _heal(path, segments, start + CHUNK, transcriber, source)
+    return _heal(
+        path, segments, start + CHUNK, transcriber, source, failed if failed is not None else []
+    )
 
 
 def _save(path: Path, segments: list[Segment]) -> None:
@@ -81,34 +89,51 @@ def _quiet(marker: Path) -> set[tuple[float, float]]:
         return set()
 
 
+def _again(
+    transcriber: Transcriber, source: Path, lo: float, hi: float, others: list[Segment]
+) -> list[Segment]:
+    """What the second try hears from lo to hi: each time inside its own piece, nothing the others already hold."""
+    out = []
+    for at, length in _pieces(lo, hi):
+        for s in transcriber(source, at, length):
+            a = min(max(s.start, at), at + length)
+            b = min(max(s.end, a), at + length)
+            if s.text and not any(o.start <= (a + b) / 2 <= o.end for o in others):
+                out.append(Segment(a, b, s.text))
+    return out
+
+
 def _heal(
-    path: Path, segments: list[Segment], chunk_end: float, transcriber: Transcriber, source: Path
+    path: Path,
+    segments: list[Segment],
+    chunk_end: float,
+    transcriber: Transcriber,
+    source: Path,
+    failed: list[tuple[Segment, str]],
 ) -> list[Segment]:
     """Transcribe each collapsed stretch again in short pieces (ADR 0152). More words replace it in the chunk file;
-    otherwise it is kept and listed in the `.quiet` file beside it. Both are saved after each stretch."""
+    otherwise it is kept and listed in the `.quiet` file beside it. Both are saved after each stretch. A second try
+    that fails keeps the stretch as it is, for the next run to try, and adds it to `failed`."""
     marker = path.with_suffix(".quiet")  # its own file, so the chunk file keeps its shape
     quiet = _quiet(marker)
-    i = 0
-    while i < len(segments):
-        old = segments[i]
+    for old in [s for s in segments if _collapsed(s)]:
         hi = min(old.end, chunk_end)  # the next chunk has its own audio
-        if not _collapsed(old) or (old.start, old.end) in quiet or hi <= old.start:
-            i += 1
+        if (old.start, old.end) in quiet or hi <= old.start:
             continue
-        new = [
-            s
-            for at, length in _pieces(old.start, hi)
-            for s in transcriber(source, at, length)
-            if s.text
-        ]
+        others = [s for s in segments if s is not old]
+        try:
+            new = _again(
+                transcriber, source, old.start, hi, [s for s in others if not _collapsed(s)]
+            )
+        except Exception as e:  # noqa: BLE001 - any model or ffmpeg error: the text already there is still usable
+            failed.append((old, type(e).__name__))
+            continue
         if _words(new) > _words([old]):
-            segments[i : i + 1] = new
+            segments = sorted([*others, *new], key=lambda s: s.start)
             _save(path, segments)
-            i += len(new)
         else:
             quiet.add((old.start, old.end))
             write_atomic(marker, json.dumps(sorted(quiet)))
-            i += 1
     return segments
 
 
