@@ -96,7 +96,8 @@ def edges(lo, hi):
 
 def test_the_file_holds_borders_at_the_fades_and_no_words():
     segments = [said(100 + 10 * i, t) for i, t in enumerate(COPPER)]
-    doc = missed.document("ch1", "ab" * 32, [scene("e01_a", COPPER)], segments, edges)
+    placed = [{"start": 50, "end": 60}, {"start": 200, "end": 230}]
+    doc = missed.document("ch1", "ab" * 32, [scene("e01_a", COPPER)], segments, edges, placed)
     (found,) = doc["sightings"]
     assert (found["event"], found["kind"], found["of"]) == ("e01_a", "evt", 4)
     assert (found["start"], found["end"]) == (98.0, 135.0)
@@ -104,6 +105,30 @@ def test_the_file_holds_borders_at_the_fades_and_no_words():
     assert set(found["lines"][0]) == {"order", "t", "end", "score"}
     assert "kettle" not in json.dumps(doc)
     assert doc["source_sha256"] == "ab" * 32
+
+
+def test_only_speech_near_the_chapters_scenes_is_searched():
+    """The app offers gaps between the first and last scene only, so the rest of the video is time spent for nothing."""
+    placed = [{"start": 1000, "end": 1100}, {"start": 3000, "end": 3100}]
+
+    def found(at):
+        segments = [said(at + 10 * i, t) for i, t in enumerate(COPPER)]
+        sha = "ab" * 32
+        doc = missed.document("ch1", sha, [scene("e01_a", COPPER)], segments, edges, placed)
+        return len(doc["sightings"])
+
+    assert [found(at) for at in (300, 500, 2000, 3600, 3800)] == [0, 1, 1, 1, 0]
+
+
+def test_a_failed_stretch_does_not_stretch_a_scene():
+    """A collapsed segment (ADR 0152) starts minutes before its few words: its times place nothing."""
+    words = COPPER[0].split()
+    segments = [Segment(100.0, 262.0, " ".join(words[:2])), said(262, " ".join(words[2:]))]
+    segments += [said(270 + 10 * i, t) for i, t in enumerate(COPPER[1:])]
+    placed = [{"start": 50, "end": 60}, {"start": 400, "end": 430}]
+    doc = missed.document("ch1", "ab" * 32, [scene("e01_a", COPPER)], segments, edges, placed)
+    (found,) = doc["sightings"]
+    assert found["start"] >= 252 and min(x["t"] for x in found["lines"]) >= 262
 
 
 @pytest.fixture

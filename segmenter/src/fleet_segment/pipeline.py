@@ -339,7 +339,7 @@ def run(job: Job, tools: Tools, plot: bool = False) -> dict:
     # failure is only a note: the borders above are written already.
     try:
         heard = missed.cached(job.data / "transcript", cache_key(sha, job.model))
-        missed.save(chapter_dir, missed.document(job.chapter, sha, scenes, heard, edges))
+        missed.save(chapter_dir, missed.document(job.chapter, sha, scenes, heard, edges, entries))
     except SegmentError as e:
         notes.append(f"missed scenes not searched: {e}")
     if plot:

@@ -18,7 +18,9 @@ at the wrong time, looked worthless there and were removed: 16 of 22 lines of on
    finds fades and cuts with ffmpeg. `fleet-review` imports none of that and never reads the 22-hour transcript.
 2. It runs at the end of `fleet-segment run`, and alone as `fleet-segment missed` (cache only, never Whisper). It writes
    `<chapter>/missed.json`: event ids, line orders, times and scores, never words.
-3. **Each event is searched on its own** over the whole transcript: at least 3 lines of different text at 0.8 or better,
+3. **Each event is searched on its own** over the transcript from 10 minutes before the chapter's first scene to 10
+   minutes after its last (all 22 hours took 4 minutes, and nothing outside the scenes is offered). A collapsed
+   segment (0152) is left out: its start can be minutes before its words. A place needs at least 3 lines of different text at 0.8 or better,
    in the event's order, no more than 60 s between neighbours. Of two events heard at one place, the one with more lines
    is kept. Borders are the fade or cut just outside the first and last strong line, within 10 s.
 4. **What no scene covers is decided on each page**, so it follows the borders with no second run. The same 3 lines must

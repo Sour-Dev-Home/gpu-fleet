@@ -68,7 +68,7 @@ def _words(segments: list[Segment]) -> int:
     return sum(len(s.text.split()) for s in segments)
 
 
-def _collapsed(s: Segment) -> bool:
+def collapsed(s: Segment) -> bool:
     length = s.end - s.start
     return length > COLLAPSED_OVER and _words([s]) / length < COLLAPSED_BELOW
 
@@ -116,14 +116,14 @@ def _heal(
     that fails keeps the stretch as it is, for the next run to try, and adds it to `failed`."""
     marker = path.with_suffix(".quiet")  # its own file, so the chunk file keeps its shape
     quiet = _quiet(marker)
-    for old in [s for s in segments if _collapsed(s)]:
+    for old in [s for s in segments if collapsed(s)]:
         hi = min(old.end, chunk_end)  # the next chunk has its own audio
         if (old.start, old.end) in quiet or hi <= old.start:
             continue
         others = [s for s in segments if s is not old]
         try:
             new = _again(
-                transcriber, source, old.start, hi, [s for s in others if not _collapsed(s)]
+                transcriber, source, old.start, hi, [s for s in others if not collapsed(s)]
             )
         except Exception as e:  # noqa: BLE001 - any model or ffmpeg error: the text already there is still usable
             failed.append((old, type(e).__name__))

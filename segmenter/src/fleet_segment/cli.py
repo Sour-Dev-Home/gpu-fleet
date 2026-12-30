@@ -62,7 +62,12 @@ def _missed(a: argparse.Namespace) -> int:
         scenes = load_chapter(a.table, a.chapter)
         segments = missed.cached(a.data / "transcript", cache_key(sha, a.model))
         doc = missed.document(
-            a.chapter, sha, scenes, segments, lambda lo, hi: detect(video, lo, hi)
+            a.chapter,
+            sha,
+            scenes,
+            segments,
+            lambda lo, hi: detect(video, lo, hi),
+            placed.get("scenes", []),
         )
         if not a.dry_run:
             missed.save(folder, doc)

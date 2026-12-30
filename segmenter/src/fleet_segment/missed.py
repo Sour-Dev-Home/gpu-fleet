@@ -15,13 +15,14 @@ from .align import MAX_SPAN, Match, _words, align, norm
 from .borders import around
 from .edges import Edges
 from .table import Scene, write_atomic
-from .transcribe import Segment
+from .transcribe import Segment, collapsed
 
 FILE = "missed.json"
 STRONG = 0.8  # a line heard this well counts (fleet_review.lostlines.STRONG)
 MIN_LINES = 3  # fewer different lines point at unrelated events
 MAX_GAP = 60.0  # seconds between neighbouring lines of one place
 EDGE = 10.0  # weaker lines this close outside the outer strong ones are kept as the place's too
+MARGIN = 600.0  # seconds searched beyond the chapter's scenes: a border there can still move
 
 EdgesFn = Callable[[float, float], Edges]
 
@@ -130,16 +131,29 @@ def find(scenes: list[Scene], segments: list[Segment]) -> list[Sighting]:
     return sorted(kept, key=lambda x: x.strong[0].start)
 
 
+def _worth_searching(segments: list[Segment], placed: list[dict]) -> list[Segment]:
+    """The speech from MARGIN before the chapter's first scene to MARGIN after its last: the app offers nothing outside
+    them, and the whole 22-hour video took 4 minutes. A collapsed segment (ADR 0152) is left out: its start can be
+    minutes before its words, and a scene found with it would start there."""
+    if not placed:
+        return []
+    lo = min(s["start"] for s in placed) - MARGIN
+    hi = max(s["end"] for s in placed) + MARGIN
+    return [s for s in segments if s.start >= lo and s.end <= hi and not collapsed(s)]
+
+
 def document(
     chapter: str,
     source_sha256: str,
     scenes: list[Scene],
     segments: list[Segment],
     edges: EdgesFn,
+    placed: list[dict],
 ) -> dict:
-    """missed.json: each place with the fades or cuts just outside its first and last strong line."""
+    """missed.json: each place with the fades or cuts just outside its first and last strong line. `placed`: the
+    chapter's scenes in borders.json, which say what part of the video to search."""
     out = []
-    for x in find(scenes, segments):
+    for x in find(scenes, _worth_searching(segments, placed)):
         strong = x.strong
         start, end = around(strong[0].start, max(m.end for m in strong), edges)
         lines = [
