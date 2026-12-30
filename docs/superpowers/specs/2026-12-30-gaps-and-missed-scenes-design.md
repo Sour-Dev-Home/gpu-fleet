@@ -1,7 +1,7 @@
 # Gaps in the review app: find missed scenes, warn about lost lines, drop a scene
 
-**Date:** 2026-12-30 · **Status:** Approved by the maintainer (2026-12-30); the page mockups still need approval. Each part
-gets its ADR in the PR that builds it.
+**Date:** 2026-12-30 · **Status:** Approved by the maintainer, with the page mockups (2026-12-30). Each part gets its ADR in
+the PR that builds it: 0150 (Part 4), 0151 (Part 2), 0152 (Part 3), 0153 (Part 1).
 **Touches:** [0048](../../adr/0048-segmenter-voice-anchors-evt-timing-picture-snap.md) (scene finding),
 [0090](../../adr/0090-leftover-clips-cover-the-whole-chapter.md) (gaps),
 [0110](../../adr/0110-a-chapter-runs-from-fleet-review-one-step-at-a-time.md) (the nine steps)
