@@ -295,6 +295,33 @@ def introduced(ch: Chapter, b: dict) -> bool:
     return False
 
 
+def _moved(ch: Path) -> dict:
+    """lines.moved.json (ADR 0153), which fleet-review writes: event -> {scene, lines} for each scene it moved to
+    where its speech is heard; {} without one."""
+    raw = _bytes(ch / "lines.moved.json")
+    if raw is None:
+        return {}
+    events = _doc(raw, "lines.moved.json", "events")
+    if not isinstance(events, dict) or not all(
+        isinstance(m, dict) and isinstance(m.get("scene"), str) and isinstance(m.get("lines"), list)
+        for m in events.values()
+    ):
+        raise ChapterError("lines.moved.json: events are {scene, lines}")
+    return events
+
+
+def _moved_lines(lines: list[dict], moved: dict, scenes: list[dict]) -> list[dict]:
+    """lines.json's entries with every moved event's replaced by those of its new place, under the confirmed scene
+    that holds it (a segmenter re-run may have renumbered it)."""
+    ids = {s["scene"] for s in scenes}
+    holder = {s.get("event"): s["scene"] for s in scenes}
+    out = [x for x in lines if x.get("event") not in moved]
+    for event, m in moved.items():
+        name = m["scene"] if m["scene"] in ids else holder.get(event, m["scene"])
+        out += [{**x, "scene": name, "event": event} for x in m["lines"]]
+    return out
+
+
 def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = True) -> Chapter:
     ch = data / chapter
     raw = _bytes(ch / "borders.confirmed.json")
@@ -322,6 +349,7 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
             "bible not confirmed: run fleet-pass2 bible and confirm it in fleet-review"
         )
     lines_sha = hashlib.sha256(lines_raw).hexdigest()
+    moved = _moved(ch)
     boxes = None
     boxes_raw = _bytes(ch / "boxes.json")
     if boxes_raw is not None:
@@ -332,6 +360,7 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
             boxes = {
                 key_of(x["event"], x["order"]): (x["box_open"], x["box_close"])
                 for x in doc["lines"]
+                if x["event"] not in moved  # ADR 0153: found on the footage of the old place
             }
     choices_raw = _bytes(ch / "choices.json")
     events = {s["event"] for s in scenes}
@@ -346,7 +375,7 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
     return Chapter(
         chapter=chapter,
         scenes=scenes,
-        lines=json.loads(lines_raw)["lines"],
+        lines=_moved_lines(json.loads(lines_raw)["lines"], moved, scenes),
         lines_sha256=lines_sha,
         rows=rows,
         names=_names(names_raw),

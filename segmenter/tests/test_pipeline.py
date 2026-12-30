@@ -521,3 +521,11 @@ def test_a_failed_second_try_is_a_note_and_the_run_goes_on(job):
     (note,) = [n for n in report["notes"] if "second try" in n]
     assert "0:00:10" in note and "SegmentError" in note
     assert "uh uh" not in note  # what was heard stays out of the report
+
+
+def test_run_writes_the_places_it_hears_from_the_cache(job):
+    write_calibration(job)
+    run(job, make_tools([]))
+    doc = json.loads((job.data / "ch1" / "missed.json").read_text(encoding="utf-8"))
+    assert doc["chapter"] == "ch1" and doc["source_sha256"] == "ab" * 32
+    assert doc["sightings"] == []  # each event here has 2 lines: never enough

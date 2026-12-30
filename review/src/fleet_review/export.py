@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import bible, choices, files, listen, pass2review, pass2rules
 from .leftovers import stretches
-from .sources import SourceError, drops, load_card_draft, load_scenes
+from .sources import SourceError, drops, load_card_draft, load_scenes, places, write_moved
 from .state import card_state, confirmed, scene_views
 from .store import Store
 
@@ -40,6 +40,7 @@ CUE_DROP = (
 )  # a movie cue's old gap fields, which a pausing movie no longer limits by (ADR 0115)
 NOT_REVIEWED = "pass 2 not reviewed"
 CHANGED_SINCE_REVIEW = "changed since its review: save it on its Pass 2 page"  # ADR 0147
+MOVED_SINCE = "it was described at its old place: describe it again"  # ADR 0153
 MOD = "scene-cards"  # <chapter>/scene-cards/<event>/scene-card.json: the folder the mod reads (ADR 0113)
 _EVENT = re.compile(r"[a-z0-9_]+")
 
@@ -351,6 +352,8 @@ def export(data: Path, store: Store) -> list[Path]:
             doc["dropped"] = [{"id": d.scene, "start": d.start, "end": d.end} for d in dropped]
         _write_atomic(out, json.dumps(doc, indent=1))
         written.append(out)
+        if (data / chapter).is_dir():  # ADR 0153: pass 2 reads the moved line times from here
+            write_moved(data / chapter, store)
         marked = choices.write_choices(data / chapter, chapter, choices.marks(store, chapter))
         if marked is not None:
             written.append(marked)
@@ -365,6 +368,16 @@ def export(data: Path, store: Store) -> list[Path]:
             written.append(out)
     blocked = seen_blocks(data, store, scenes)
     cards = {name: _scene_card_for(data, name, store, blocked) for name in views}
+    for p in places(store):  # ADR 0153: a card made of the footage at the old place never goes out
+        path = data / p.scene / "pass2.json"
+        at_old_place = (
+            p.scene in cards
+            and p.described
+            and path.is_file()
+            and hashlib.sha256(path.read_bytes()).hexdigest() == p.described
+        )
+        if at_old_place:
+            cards[p.scene] = MOVED_SINCE
     for name, card in cards.items():
         if isinstance(card, dict):
             out = data / name / "scene-card.json"

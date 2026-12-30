@@ -2552,3 +2552,17 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
 - **Numbers:** 35 stretches, about 75 minutes of the 22-hour video. Five of them had been redone by hand.
 - **Fix:** a segment over 40 s with under 0.2 words a second is transcribed again in 28 s pieces (ADR 0152).
 - **Concept: a successful call is not a good result.** Check what a model returned before caching it as the answer.
+
+## 2026-12-30: missed scenes are found by their speech (ADR 0153)
+
+- **Failed first: finding cutscenes by the hidden on-screen display.** The search learnt its "display" from the gaps.
+  A control on the 27 confirmed scenes showed it had learnt the dialogue box: it read 21 of 27 cutscenes as gameplay. A
+  second mark, with the box ruled out, showed in none of the 27, but it is 8 pixels at quarter size, and a second way of
+  learning it picked up the box again.
+- **What the control showed:** a detector learnt only from unlabelled time can learn something true about that time and
+  wrong for the question. Run it on known answers before believing it.
+- **Built instead:** each event's lines searched on their own over the whole transcript, and one click to move the
+  scene there. By hand this had found three removed scenes: 16 of 22 lines over 94 s, 7 of 8 over 55 s, 9 of 9 over
+  42 s. Single matches against the whole script had pointed at unrelated events, hence 3 lines.
+- **Concept: keep a person's change beside a machine's output, not inside it.** The new line times live in their own
+  file: a segmenter re-run cannot undo them, and no other scene's cache key changes.

@@ -1,6 +1,8 @@
-// "Don't describe" (ADR 0150) in a real browser, on `fleet-review demo` data.
+// "Don't describe" (ADR 0150), lost lines (0151) and missed scenes (0153) in a real browser, on `fleet-review demo` data.
 //   node review/tools/gaps-check.mjs        (needs uv, ffmpeg, Node 22+ and Microsoft Edge)
-import { click, sleep, startDemo, startEdge } from "./cdp.mjs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { click, demoFolder, sleep, startDemo, startEdge } from "./cdp.mjs";
 
 const results = [];
 let ok = true;
@@ -92,6 +94,43 @@ try {
   check("an unmoved page names its own line already outside, with Looks right usable",
         after.notes.join("|") === "1 line of this scene is outside these borders, at 0:14."
         && after.save === "Save borders" && after.looks, JSON.stringify(after));
+  // ---- a missed scene (ADR 0153): the demo has no leftover, so d1-s007 is taken out of the borders, and d1-s002's
+  // lines are "heard" there (invented times), as fleet-segment would write it ----
+  const chapterDir = join(demoFolder("fleet-review-gaps-check"), "d1");
+  const borders = JSON.parse(readFileSync(join(chapterDir, "borders.json"), "utf8"));
+  borders.scenes = borders.scenes.filter(s => s.scene !== "d1-s007");
+  writeFileSync(join(chapterDir, "borders.json"), JSON.stringify(borders));
+  writeFileSync(join(chapterDir, "missed.json"), JSON.stringify({
+    chapter: "d1", source_sha256: borders.source_sha256,
+    sightings: [{ event: "demo_002", kind: "evt", of: 4, start: 129, end: 147,
+                  lines: [3, 4, 5].map((order, i) => ({ order, t: 131 + 5 * i, end: 134 + 5 * i, score: 0.9 })) }],
+  }));
+  await b.go(`${demo.base}/chapter/d1`);
+  const counted = () => b.js(`(() => ({
+    link: document.querySelector('.pstat a')?.textContent ?? "",
+    row: [...document.querySelectorAll('#scene-list .id')].map(e => e.textContent).find(t => t.startsWith('leftover')) ?? ""}))()`);
+  await settled("!!document.querySelector('#scene-list .id')");
+  const count = await counted();
+  check("the chapter counts it and the leftover's row names the scene",
+        count.link === "1 found in a leftover" && count.row === "leftover, d1-s002 heard here", JSON.stringify(count));
+  await click(b, ".pstat a");
+  await settled("!!document.querySelector('[data-primary]')");
+  const offer = await b.js(`({note: document.querySelector('.note.plain')?.textContent,
+    button: document.querySelector('[data-primary]').textContent,
+    primaries: [...document.querySelectorAll('.btn.p')].filter(e => !e.disabled).length,
+    start: document.getElementById('start').value, end: document.getElementById('end').value})`);
+  check("its page offers Move here, the one primary, with the sliders already set",
+        offer.note === "d1-s002 is heard here2:09 to 2:27. 3 of its 4 lines match. It is listed at 0:12."
+        && offer.button === "Move d1-s002 here" && offer.primaries === 1
+        && +offer.start === 129 && +offer.end === 147, JSON.stringify(offer));
+  await click(b, "[data-primary]");
+  check("one click moves it, with Undo", await toastIs("d1-s002 moved to 2:09.")
+        && await b.js("!!document.querySelector('#toast .undo')"), await said());
+  await click(b, "#toast .undo");
+  await settled("!document.querySelector('#toast.show .undo')");
+  await b.go(`${demo.base}/scene/d1-s002`);
+  const restored = await b.js("document.getElementById('borders').dataset.start");
+  check("Undo puts it back where it was", +restored === 12, restored);
   check("no script error", thrown.length === 0, thrown.join(" | ") || "none");
 } catch (e) {
   check("harness", false, e.stack);

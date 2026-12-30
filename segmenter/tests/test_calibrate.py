@@ -100,6 +100,13 @@ def test_fit_returns_plain_types_when_the_transcriber_gives_numpy_floats():
     json.dumps({"fallback": cal.fallback, "delay": cal.delay, "residuals": residuals})
 
 
+def test_a_confirmed_place_far_from_where_the_line_aligned_is_no_sample():
+    """ADR 0153: a moved scene plays out of story order, so its line aligns at the old place."""
+    ms = {"e7": [Match(Line("e7", 1, "x", 75), 781.0, 783.0, 0.9)]}
+    confirmed = [{"scene": "ch1-m001", "event": "e7", "start": 3000.0, "end": 3060.0}]
+    assert samples_from(confirmed, {}, ms, {"e7": 1}) == []
+
+
 def test_samples_from_takes_none_from_a_leftover_scene():
     line = Line("e1", 1, "x", 75)
     match = Match(line, 781.0, 783.0, 0.9)

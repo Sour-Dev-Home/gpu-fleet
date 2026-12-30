@@ -136,8 +136,9 @@ def frame(
     muted_summary: bool = False,
     fact: str = "",
     notes: str = "",
+    summary_link: str = "",
 ) -> str:
-    """`notes`: HTML between the header and the fold (ADR 0151's lost lines).
+    """`summary_link`: HTML after the muted summary (ADR 0153's count). `notes`: HTML between the header and the fold (ADR 0151's lost lines).
     The shared page layout (ADR 0083): a header (kicker, title, status pill and summary, the page's one primary
     action and why), then the work area and the rail. kicker/title/summary/primary_why are plain text (escaped);
     primary/work/rail are HTML built by the caller. why_id gives the why an id, for the primary's aria-describedby.
@@ -147,7 +148,8 @@ def frame(
     fact: a muted fact in the status line (the listening room's "No pass 2 draft")."""
     ident = f" id={why_id}" if why_id else ""
     if muted_summary:
-        count_html = f"<span class=dim>{esc(summary)}</span>" if summary else ""
+        said = " · ".join(x for x in (esc(summary), summary_link) if x)
+        count_html = f"<span class=dim>{said}</span>" if said else ""
     elif status is None and not summary:
         count_html = ""
     else:
@@ -741,7 +743,40 @@ def _sides(lo: Leftover) -> str:
     )
 
 
-def leftover_page(d: Decision, cuts: Sequence[float], others: Sequence[Leftover]) -> str:
+def _found_button(s, primary: bool) -> str:
+    """The button of one missed scene (ADR 0153). The primary one sends the sliders, which are set to its place."""
+    label = {
+        "move": f"Move {s.name} here",
+        "back": f"Bring {s.name} back here",
+        "add": "Add it here",
+    }[s.action]
+    own = (
+        "class='btn p' data-primary"
+        if primary
+        else f"class=btn data-start='{s.start:.3f}' data-end='{s.end:.3f}'"
+    )
+    return f"<button type=button {own} data-choice=found data-event='{esc(s.event)}'>{esc(label)}</button>"
+
+
+def _found_note(s) -> str:
+    """What is heard there and where that scene is now. Ids, times and counts only."""
+    where = {
+        "move": f"It is listed at {clock(s.listed or 0.0)}.",
+        "back": "It is marked as not described.",
+        "add": "It has no scene.",
+    }[s.action]
+    return (
+        f"<b>{esc(s.name)} is heard here</b>{clock(s.start)} to {clock(s.end)}. "
+        f"{s.heard} of its {s.of} lines match. {where}"
+    )
+
+
+def leftover_page(
+    d: Decision,
+    cuts: Sequence[float],
+    others: Sequence[Leftover],
+    found: Sequence = (),
+) -> str:
     """The leftover page (ADR 0090): the scene page's stage over the leftover and 2 s each side, its sliders bounded
     to the leftover (review.js, data-mode=leftover), the decision block without its player, and the four equal
     choices (leftover.js). `cuts` are the neighbour scenes' cuts; `others` the chapter's other leftovers."""
@@ -752,7 +787,10 @@ def leftover_page(d: Decision, cuts: Sequence[float], others: Sequence[Leftover]
     stage = _stage(f"/media/leftover/{ch}/{addr}/preview", first, hi, leftover=True)
     section = (
         f"<section id=borders data-mode=leftover data-chapter='{ch}' data-address='{addr}' "
-        f"data-lo='{lo.start:.3f}' data-hi='{lo.end:.3f}' data-start='{lo.start:.3f}' data-end='{lo.end:.3f}' "
+        f"data-lo='{lo.start:.3f}' data-hi='{lo.end:.3f}' "
+        # a missed scene's place sets the sliders (ADR 0153); else they span the leftover
+        f"data-start='{found[0].start if found else lo.start:.3f}' "
+        f"data-end='{found[0].end if found else lo.end:.3f}' "
         f"data-from='{first:.3f}' data-to='{hi:.3f}' "
         f"data-machine-start='{lo.start:.3f}' data-machine-end='{lo.end:.3f}' "
         f"data-ticks='{esc(json.dumps(ticks))}'>{stage}"
@@ -776,7 +814,11 @@ def leftover_page(d: Decision, cuts: Sequence[float], others: Sequence[Leftover]
             title=f"{lo.seconds:.1f} s in no scene",
             status=("todo", "leftover"),
             summary=_sides(lo),
-            primary="",
+            primary=_found_button(found[0], True) if found else "",
+            notes="".join(
+                f"<p class='note plain'>{_found_note(s)}{_found_button(s, False) if i else ''}</p>"
+                for i, s in enumerate(found)
+            ),
             work=f"{section}{leftover_block(d, player=False)}<div class=acts>{leftover_choices(lo)}</div>",
             rail=rail,
         ),
@@ -848,8 +890,10 @@ def chapter_page(
     first: str = "",
     runs_steps: bool = False,
     dropped: Sequence[tuple[str, float, float]] = (),
+    found: tuple[int, str | None] = (0, None),
 ) -> str:
-    """`dropped`: (scene, start, end) of the scenes not described (ADR 0150), listed in a closed fold.
+    """`found`: how many missed scenes the leftovers hold and the first such leftover's address (ADR 0153).
+    `dropped`: (scene, start, end) of the scenes not described (ADR 0150), listed in a closed fold.
     The chapter view's shell (ADR 0051, 0083, 0093); chapter.js draws the rows from /api/chapter/{chapter}.
     No text from the game is on this page: the panel fetches one line's text when it opens.
     `scenes` (scene + state + end) gives the header's footage length; `bible` is the bible's state in words;
@@ -956,6 +1000,11 @@ def chapter_page(
         work=work,
         how=how,
         muted_summary=True,
+        summary_link=(
+            f"<a href='{esc(found[1], quote=True)}'>{found[0]} found in a leftover</a>"
+            if found[0]
+            else ""
+        ),
     )
     here = f"/chapter/{quote(chapter, safe='')}"
     nav = f"<a href='/'>Queue</a><a href='{here}/bible'>Story bible</a>"
@@ -1151,6 +1200,7 @@ TARGETS = {
     "bible": "Story bible",
     "bible.marks": "Frame marks",
     "leftover": "Leftover",
+    "scene.place": "Moved here",
 }
 KIND_WORD = {"set": "Set", "confirm": "Confirm", "revert": "Revert"}
 HISTORY_HOW = (
@@ -1173,6 +1223,9 @@ def _held(target: str, value) -> str | None:
         return fine_clock(value)
     if target == "card":
         return "the scene card"
+    if target == "scene.place" and isinstance(value, dict):
+        at = value.get("start")
+        return fine_clock(at) if isinstance(at, int | float) else None
     if isinstance(value, dict):
         items = value.get("entries", value.get("lines"))
         if isinstance(items, list | dict):

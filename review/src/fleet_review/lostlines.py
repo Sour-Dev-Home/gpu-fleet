@@ -4,6 +4,7 @@ their borders. Ids, times and counts only: lines.json holds no text."""
 import json
 from pathlib import Path
 
+from .sources import apply_moved
 from .state import EPS, SceneView
 
 STRONG = 0.8  # a line matched this well is real; fleet_worker.pass2.bundle.STRONG
@@ -15,7 +16,7 @@ def strong_lines(folder: Path) -> list[dict] | None:
     try:
         doc = json.loads((folder / "lines.json").read_text(encoding="utf-8"))
         out = []
-        for x in doc["lines"]:
+        for x in apply_moved(folder, doc["lines"]):  # ADR 0153
             if x["t"] is None or x["end"] is None or float(x.get("score", 1.0)) < STRONG:
                 continue
             out.append(

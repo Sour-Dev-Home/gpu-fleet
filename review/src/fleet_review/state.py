@@ -16,6 +16,7 @@ from .sources import CardDraft, SceneBorders
 from .store import Correction, Store
 
 EPS = 0.0005
+PLACED = "moved to its speech"  # the reason on a move's two border confirmations (ADR 0153)
 
 
 @dataclass(frozen=True)
@@ -254,6 +255,22 @@ def _border_item(name: str, v: SceneView, views, last: Correction | None, near) 
     return QueueItem(name, "borders", 2, "Nobody has checked these borders yet.", kind="new")
 
 
+def _last_border_save(store: Store) -> Correction | None:
+    """The newest border row, leaving out those a move wrote and their reverts (ADR 0153): a scene put somewhere else
+    asks nothing of the neighbours it left, and Undo must give the queue back as it was."""
+    newest = store.latest(target_prefix="border.")
+    if newest is None or not _of_a_move(newest, store):
+        return newest
+    for c in reversed(store.history()):
+        if c.target.startswith("border.") and not _of_a_move(c, store):
+            return c
+    return None
+
+
+def _of_a_move(c: Correction, store: Store) -> bool:
+    return (store.get(c.supersedes) if c.kind == "revert" else c).reason == PLACED
+
+
 def build_queue(
     scenes: list[SceneBorders],
     store: Store,
@@ -269,7 +286,7 @@ def build_queue(
     views = scene_views(scenes, store)
     # the newest border row (a revert of one included): a names, bible or pass 2 save moves no border, so it must
     # neither hide "neighbour changed" nor invent it (final review M1)
-    last = store.latest(target_prefix="border.")
+    last = _last_border_save(store)
     near: set[str] = set()
     if last is not None and last.scene in views:
         near = {n for n in (views[last.scene].prev, views[last.scene].next) if n}

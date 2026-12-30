@@ -1077,6 +1077,15 @@ says so in the report (ADR 0109). Once you have confirmed scenes, do all the ste
   when its chunk is cached, so a cached run can take longer and needs the extra from step 2. Without it the run goes on,
   and `notes` in the report names each stretch. Stretches with nothing more to hear are listed in
   `transcript\*.quiet`; delete that file to try them again.
+- **Missed scenes (ADR 0153):** every run also writes `<chapter>\missed.json`, where each event's lines are heard (ids,
+  orders, times and scores). fleet-review offers the places no scene covers, on the leftover's page. For a chapter found
+  before this, or after `transcript` changed, run it alone (the cache only, no Whisper):
+  `uv run --project segmenter fleet-segment missed --data <footage folder> --chapter ch1 --table <mod repo>\out\script-table`.
+  Add `--dry-run` to print and write nothing. `covered_by` in the output goes by `borders.confirmed.json`, else
+  `borders.json`; the app goes by the borders as they stand.
+- **Moved scenes (ADR 0153):** fleet-review writes `<chapter>\lines.moved.json`, the line times of the scenes you moved.
+  It is made from `corrections.db` (export writes it again), so do not edit it. Pass 2 reads it over `lines.json`: run a
+  pass 2 that has it, or a moved scene is timed at its old place.
 - **Stale scenes:** fleet-review hashes only a scene's border fields (scene, event, kind, start, end; ADR 0050), so a
   confirmation goes stale only where the segmenter moved a border or changed the event or kind. New cuts, reasons or
   confidence do not. Re-confirm the stale ones. Stale scenes also leave
