@@ -200,6 +200,10 @@ def main(argv: list[str] | None = None) -> int:
         host=HOST,
         port=port,
         log_level="warning",
+        # Not asyncio's default on Windows: that loop closes the listening socket for good when a browser drops a
+        # connection while it is being accepted, so the app runs on and nothing can reach it. Nothing here needs
+        # what only that loop has (asyncio subprocesses; jobs run in threads).
+        loop="asyncio:SelectorEventLoop",
     )
     return 0
 

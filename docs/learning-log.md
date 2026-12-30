@@ -2502,3 +2502,17 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   built.
 - **Concept: a gate should ask the question its evidence answers.** The score says whether this writer prompt is good
   enough. Tying it to the chapter asked something the first run of any chapter can never answer.
+
+## 2026-12-30: the review app was running, and nothing could reach it
+
+- **Failed: the app stopped answering in the middle of a review.** Its process was alive and its window showed only
+  `ConnectionResetError` traces, but nothing was listening on its port. The traces had been called harmless that same
+  day; they are, but they come from the same dropped connections.
+- **Cause:** asyncio's default loop on Windows (proactor) treats an error while accepting one connection as an error of
+  the listening socket, and closes it. A browser that drops a video request at the wrong moment is enough.
+- **Fix:** `serve` runs uvicorn on the selector loop, which drops that one connection and keeps listening. What we give
+  up is asyncio's own subprocesses, which the app does not use.
+- **Numbers:** the test resets 10 connections while the server is busy. Before: refused within 1 s. After: 4 runs of 4
+  passed, 5 rounds each. The first version of the test took 85 s to fail, because it kept knocking on a closed port.
+- **Concept: alive is not the same as reachable.** A process check said the app was up. Only asking it for a page showed
+  the truth, which is why health checks make a request.
