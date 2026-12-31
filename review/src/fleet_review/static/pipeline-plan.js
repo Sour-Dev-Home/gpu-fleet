@@ -45,7 +45,11 @@
     if (step.status === "yours") return { word: openWord(step), primary: true, kind: "open", url: step.url };
     if (step.key === "video") return null; // its file is gone: the message names it
     const word = { ready: "Start", failed: "Retry", stopped: "Start" }[step.status];
-    return word ? { word, primary: true, kind: "start", why: busy || null } : null;
+    if (!word) return null;
+    // ADR 0151: scenes to be written have lost a line; the reason line names the first, linked
+    const lost = busy ? null : step.shut;
+    const out = { word, primary: true, kind: "start", why: busy || (lost ? lost.why : null) };
+    return lost?.scene ? { ...out, scene: lost.scene } : out;
   }
 
   // The small line under a step's name.

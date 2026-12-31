@@ -14,8 +14,8 @@ from urllib.parse import quote
 from . import pass2rules
 from .leftovers import Leftover, clock, secs
 from .media import snap
-from .state import STAGES, CardState, Progress, QueueItem, SceneView
-from .store import Correction
+from .state import PLACED, STAGES, CardState, Progress, QueueItem, SceneView
+from .store import UNDOES, Correction
 
 _STATIC = resources.files("fleet_review").joinpath("static")
 TYPES = {".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2"}
@@ -135,8 +135,11 @@ def frame(
     how: str = "",
     muted_summary: bool = False,
     fact: str = "",
+    notes: str = "",
+    summary_link: str = "",
 ) -> str:
-    """The shared page layout (ADR 0083): a header (kicker, title, status pill and summary, the page's one primary
+    """`summary_link`: HTML after the muted summary (ADR 0153's count). `notes`: HTML between the header and the fold (ADR 0151's lost lines).
+    The shared page layout (ADR 0083): a header (kicker, title, status pill and summary, the page's one primary
     action and why), then the work area and the rail. kicker/title/summary/primary_why are plain text (escaped);
     primary/work/rail are HTML built by the caller. why_id gives the why an id, for the primary's aria-describedby.
     how is the page's optional "How this works" fold, HTML built by the caller. muted_summary renders the summary
@@ -145,7 +148,8 @@ def frame(
     fact: a muted fact in the status line (the listening room's "No pass 2 draft")."""
     ident = f" id={why_id}" if why_id else ""
     if muted_summary:
-        count_html = f"<span class=dim>{esc(summary)}</span>" if summary else ""
+        said = " · ".join(x for x in (esc(summary), summary_link) if x)
+        count_html = f"<span class=dim>{said}</span>" if said else ""
     elif status is None and not summary:
         count_html = ""
     else:
@@ -165,7 +169,7 @@ def frame(
     fold_how = (
         f"<details class=how><summary>How this page works</summary>{how}</details>" if how else ""
     )
-    return f"{head}{fold_how}<div class='{cols}'><div class=work>{work}</div>{side}</div>"
+    return f"{head}{notes}{fold_how}<div class='{cols}'><div class=work>{work}</div>{side}</div>"
 
 
 _PILL_OF = {"new": "todo", "done": "ok", "conflict": "bad", "stale": "stale"}
@@ -623,8 +627,11 @@ def scene_page(
     widen: bool,
     at: float | None = None,
     runs: str = "",
+    lines: list[dict] | None = None,
 ) -> str:
-    """The borders page; `runs` is run_section's HTML for a confirmed scene (ADR 0069), under the border editor."""
+    """The borders page; `runs` is run_section's HTML for a confirmed scene (ADR 0069), under the border editor.
+    A dropped scene (ADR 0150) is "not described": nothing to save, Bring back only. `lines` are the chapter's
+    strong lines (ADR 0151, lostlines.strong_lines; None: unreadable); review.js warns while a border moves."""
     s = view.borders
     lo, hi = window(view, widen)
     # The preview is cut from a proxy on a 0.5 s keyframe grid, so its t=0 is the window start snapped
@@ -668,18 +675,39 @@ def scene_page(
     )
     rail = rail_section("Keys", keys) + rail_section("This scene", scene_links)
     primary = (
+        "<button id=drop class=btn>Don&#x27;t describe</button>"
         "<button id=confirm class='btn p'>Looks right</button>"
         "<button id=save class=btn disabled aria-describedby=save-why>Save borders</button>"
         "<span id=save-why class=reason>No border moved</span>"  # rule 3; review.js keeps it in step
         "<span id=dirty class=dirty hidden>Not saved</span>"
     )
+    state = (_PILL_OF.get(badge, "plain"), status)
+    summary = border_summary(view.start.origin, view.end.origin)
+    if s.dropped:
+        notes, state, summary = [], ("plain", "not described"), ""
+        primary = (
+            "<button id=bring class='btn p'>Bring back</button>"
+            "<span id=save-why class=reason>Bring it back to move its borders.</span>"  # rule 3
+        )
+    # its own lines wherever they are, and others' only where a border on this page could reach
+    near = [
+        [x["scene"], x["t"], x["end"], x["key"]]
+        for x in (lines or [])
+        if x["scene"] == s.scene or (x["end"] > lo and x["t"] < hi)
+    ]
+    lost = ""
+    if not s.dropped:
+        lost = "<div id=lost aria-live=polite></div>"
+        if lines is None:
+            lost += "<p class='note conflict'>lines.json cannot be read: lost lines are not checked.</p>"
     # ?at= (the chapter view's "Open scene at this moment"): clamped into the preview's window
     at_attr = f"data-at='{min(hi, max(lo, at)):.3f}' " if at is not None else ""
     borders = (
         f"<section id=borders data-scene='{esc(s.scene)}' data-start='{view.start.value:.3f}' "
         f"data-end='{view.end.value:.3f}' data-from='{lo:.3f}' data-to='{hi:.3f}' {at_attr}"
         f"data-machine-start='{s.start:.3f}' data-machine-end='{s.end:.3f}' "
-        f"data-ticks='{esc(json.dumps(ticks))}'>"
+        f"data-ticks='{esc(json.dumps(ticks))}' data-lines='{esc(json.dumps(near))}'"
+        f"{' data-dropped' if s.dropped else ''}>"
         f"{''.join(notes)}{stage}"
         "<span id=status class=sr-only></span></section>"
     )
@@ -688,9 +716,10 @@ def scene_page(
         frame(
             kicker=f"Scene {s.scene}",
             title="Borders",
-            status=(_PILL_OF.get(badge, "plain"), status),
-            summary=border_summary(view.start.origin, view.end.origin),
+            status=state,
+            summary=summary,
             primary=primary,
+            notes=lost,
             work=borders + runs + (_card(s.scene, card) if card else ""),
             rail=rail,
             how=how,
@@ -714,7 +743,40 @@ def _sides(lo: Leftover) -> str:
     )
 
 
-def leftover_page(d: Decision, cuts: Sequence[float], others: Sequence[Leftover]) -> str:
+def _found_button(s, primary: bool) -> str:
+    """The button of one missed scene (ADR 0153). The primary one sends the sliders, which are set to its place."""
+    label = {
+        "move": f"Move {s.name} here",
+        "back": f"Bring {s.name} back here",
+        "add": "Add it here",
+    }[s.action]
+    own = (
+        "class='btn p' data-primary"
+        if primary
+        else f"class=btn data-start='{s.start:.3f}' data-end='{s.end:.3f}'"
+    )
+    return f"<button type=button {own} data-choice=found data-event='{esc(s.event)}'>{esc(label)}</button>"
+
+
+def _found_note(s) -> str:
+    """What is heard there and where that scene is now. Ids, times and counts only."""
+    where = {
+        "move": f"It is listed at {clock(s.listed or 0.0)}.",
+        "back": "It is marked as not described.",
+        "add": "It has no scene.",
+    }[s.action]
+    return (
+        f"<b>{esc(s.name)} is heard here</b>{clock(s.start)} to {clock(s.end)}. "
+        f"{s.heard} of its {s.of} lines match. {where}"
+    )
+
+
+def leftover_page(
+    d: Decision,
+    cuts: Sequence[float],
+    others: Sequence[Leftover],
+    found: Sequence = (),
+) -> str:
     """The leftover page (ADR 0090): the scene page's stage over the leftover and 2 s each side, its sliders bounded
     to the leftover (review.js, data-mode=leftover), the decision block without its player, and the four equal
     choices (leftover.js). `cuts` are the neighbour scenes' cuts; `others` the chapter's other leftovers."""
@@ -725,7 +787,10 @@ def leftover_page(d: Decision, cuts: Sequence[float], others: Sequence[Leftover]
     stage = _stage(f"/media/leftover/{ch}/{addr}/preview", first, hi, leftover=True)
     section = (
         f"<section id=borders data-mode=leftover data-chapter='{ch}' data-address='{addr}' "
-        f"data-lo='{lo.start:.3f}' data-hi='{lo.end:.3f}' data-start='{lo.start:.3f}' data-end='{lo.end:.3f}' "
+        f"data-lo='{lo.start:.3f}' data-hi='{lo.end:.3f}' "
+        # a missed scene's place sets the sliders (ADR 0153); else they span the leftover
+        f"data-start='{found[0].start if found else lo.start:.3f}' "
+        f"data-end='{found[0].end if found else lo.end:.3f}' "
         f"data-from='{first:.3f}' data-to='{hi:.3f}' "
         f"data-machine-start='{lo.start:.3f}' data-machine-end='{lo.end:.3f}' "
         f"data-ticks='{esc(json.dumps(ticks))}'>{stage}"
@@ -749,7 +814,11 @@ def leftover_page(d: Decision, cuts: Sequence[float], others: Sequence[Leftover]
             title=f"{lo.seconds:.1f} s in no scene",
             status=("todo", "leftover"),
             summary=_sides(lo),
-            primary="",
+            primary=_found_button(found[0], True) if found else "",
+            notes="".join(
+                f"<p class='note plain'>{_found_note(s)}{_found_button(s, False) if i else ''}</p>"
+                for i, s in enumerate(found)
+            ),
             work=f"{section}{leftover_block(d, player=False)}<div class=acts>{leftover_choices(lo)}</div>",
             rail=rail,
         ),
@@ -820,8 +889,12 @@ def chapter_page(
     decisions: Sequence[tuple[Decision, tuple[str, str, str]]] = (),
     first: str = "",
     runs_steps: bool = False,
+    dropped: Sequence[tuple[str, float, float]] = (),
+    found: tuple[int, str | None] = (0, None),
 ) -> str:
-    """The chapter view's shell (ADR 0051, 0083, 0093); chapter.js draws the rows from /api/chapter/{chapter}.
+    """`found`: how many missed scenes the leftovers hold and the first such leftover's address (ADR 0153).
+    `dropped`: (scene, start, end) of the scenes not described (ADR 0150), listed in a closed fold.
+    The chapter view's shell (ADR 0051, 0083, 0093); chapter.js draws the rows from /api/chapter/{chapter}.
     No text from the game is on this page: the panel fetches one line's text when it opens.
     `scenes` (scene + state + end) gives the header's footage length; `bible` is the bible's state in words;
     the header's leftover counts come in with `summary` (ADR 0090); `decisions` are one (Decision, queue key)
@@ -837,6 +910,18 @@ def chapter_page(
             ("event", "game event"),
             ("cut", "cut"),
         )
+    )
+    out_rows = "".join(
+        f"<li class=srow><a class='rowbtn row-open' href='/scene/{quote(name, safe='')}'><span></span>"
+        f"<span class=t>{clock(a)} to {clock(b)}</span><span class=id>{esc(name)}</span>"
+        f"<span class=st></span></a><button class=btn data-bring='{esc(name)}'>Bring back</button></li>"
+        for name, a, b in dropped
+    )
+    not_described = (
+        "<details class=timing><summary>"
+        f"Not described ({len(dropped)})</summary><ul class=slist>{out_rows}</ul></details>"
+        if dropped
+        else ""
     )
     templates = "".join(
         f"<template class=lo-tpl data-address='{esc(d.leftover.address)}' "
@@ -865,6 +950,7 @@ def chapter_page(
         "<div id=axis class=axis></div></div></details>"
         "<div class=list-head><h2 class=sect id=scene-list-title>In story order</h2></div>"
         "<ul id=scene-list class=slist aria-labelledby=scene-list-title></ul>"
+        f"{not_described}"
         "<span id=selection class=sr-only aria-live=polite></span></div>"
         "<div id=panel-col><aside id=panel class=dpanel aria-label=Selected></aside></div></div>"
         f"{templates}</section>"
@@ -914,6 +1000,11 @@ def chapter_page(
         work=work,
         how=how,
         muted_summary=True,
+        summary_link=(
+            f"<a href='{esc(found[1], quote=True)}'>{found[0]} found in a leftover</a>"
+            if found[0]
+            else ""
+        ),
     )
     here = f"/chapter/{quote(chapter, safe='')}"
     nav = f"<a href='/'>Queue</a><a href='{here}/bible'>Story bible</a>"
@@ -1099,6 +1190,7 @@ TARGETS = {
     "border.start": "Start",
     "border.end": "End",
     "card": "Scene card",
+    "scene.drop": "Not described",
     "pass2": "Pass 2 texts",
     "pass2.importance": "Importance",
     "pass2.verdict": "Verdicts",
@@ -1108,13 +1200,13 @@ TARGETS = {
     "bible": "Story bible",
     "bible.marks": "Frame marks",
     "leftover": "Leftover",
+    "scene.place": "Moved here",
 }
 KIND_WORD = {"set": "Set", "confirm": "Confirm", "revert": "Revert"}
 HISTORY_HOW = (
     "<p>Every correction is kept. Revert takes the value before it back; the revert is a new row, so nothing is "
     "lost.</p>"
 )
-UNDO_REASON = re.compile(r"undoes revert #\d+")
 
 
 def fine_clock(t: float) -> str:
@@ -1130,6 +1222,9 @@ def _held(target: str, value) -> str | None:
         return fine_clock(value)
     if target == "card":
         return "the scene card"
+    if target == "scene.place" and isinstance(value, dict):
+        at = value.get("start")
+        return fine_clock(at) if isinstance(at, int | float) else None
     if isinstance(value, dict):
         items = value.get("entries", value.get("lines"))
         if isinstance(items, list | dict):
@@ -1190,11 +1285,12 @@ def history_page(scene: str, corrections: list[Correction]) -> str:
         return f"<td class=v>{esc(_held(c.target, c.value) or 'a change')}<span class=json>{raw}</span></td>"
 
     def why(c: Correction) -> str:
-        return (
-            "undid a revert" if c.reason and UNDO_REASON.fullmatch(c.reason) else (c.reason or "")
-        )
+        return "undid a revert" if c.reason and UNDOES.fullmatch(c.reason) else (c.reason or "")
 
     def action(c: Correction) -> str:
+        # a move's two confirmations go back with its "Moved here" row, never alone (ADR 0153)
+        if c.id in live and c.reason == PLACED and c.target.startswith("border."):
+            return f"<span class=in-effect>{pill('ok', 'in effect')}</span>"
         if c.id in live:
             # the names keep their own Undo (the server answers 400): no toast Undo for them
             no_undo = " data-no-undo" if c.target == "names" else ""

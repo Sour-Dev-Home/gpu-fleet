@@ -6,6 +6,7 @@ revert undid. Triggers refuse UPDATE and DELETE (PostgreSQL would REVOKE them fr
 """
 
 import json
+import re
 import sqlite3
 import threading
 from dataclasses import dataclass
@@ -59,6 +60,20 @@ def _row(r: tuple) -> Correction:
 
 class StaleUndo(Exception):
     """An Undo of a revert that is no longer the newest row on its scene and target (ADR 0093)."""
+
+
+UNDOES = re.compile(r"undoes revert #(\d+)")  # the reason on a row an Undo of a revert copied
+
+
+def origin(c: Correction, by_id: dict[int, Correction]) -> int:
+    """The id of the row `c` stands for: an Undo of a revert copies a row, which keeps its place in time."""
+    while c.reason and (m := UNDOES.fullmatch(c.reason)):
+        revert = by_id.get(int(m[1]))
+        old = by_id.get(revert.supersedes) if revert else None
+        if old is None or old.target != c.target:
+            break
+        c = old
+    return c.id
 
 
 class Store:

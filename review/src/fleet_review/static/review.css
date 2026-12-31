@@ -288,6 +288,7 @@ button:disabled {
 
 /* ---- pass 2: one text at a time (ADR 0093), beside its video, shots and the list (ADR 0107) ---- */
 .p2 [hidden] { display: none; }
+.phead .btn[hidden] { display: none; } /* Looks right, while a move loses lines (ADR 0151) */
 .p2-transport { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center;
   margin-top: var(--space-2); }
 .p2-transport .num { margin-left: auto; font-size: var(--step--1); font-variant-numeric: tabular-nums; }
@@ -893,6 +894,7 @@ details.timing > summary { min-height: 40px; box-sizing: border-box; padding: va
 .srow .listen { position: relative; z-index: 1; gap: 0.35em; margin-right: var(--space-2); border-color: var(--field-edge); opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
 .srow:hover .listen, .srow:focus-within .listen, .srow.current-row .listen, .srow .listen:focus-visible { opacity: 1; }
 @media (hover: none) { .srow .listen { opacity: 1; } }
+.srow > [data-bring] { position: relative; z-index: 1; margin-right: var(--space-2); } /* above the row's link */
 .srow .listen.row-slot { visibility: hidden; pointer-events: none; }
 .listen .icon, .dpanel .acts .icon { width: 0.7rem; height: 0.7rem; flex: none; }
 

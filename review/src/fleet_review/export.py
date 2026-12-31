@@ -10,7 +10,14 @@ from pathlib import Path
 
 from . import bible, choices, files, listen, pass2review, pass2rules
 from .leftovers import stretches
-from .sources import SourceError, load_card_draft, load_scenes
+from .sources import (
+    SourceError,
+    drops,
+    load_card_draft,
+    load_scenes,
+    made_elsewhere,
+    write_moved,
+)
 from .state import card_state, confirmed, scene_views
 from .store import Store
 
@@ -40,6 +47,7 @@ CUE_DROP = (
 )  # a movie cue's old gap fields, which a pausing movie no longer limits by (ADR 0115)
 NOT_REVIEWED = "pass 2 not reviewed"
 CHANGED_SINCE_REVIEW = "changed since its review: save it on its Pass 2 page"  # ADR 0147
+MOVED_SINCE = "it was described at its old place: describe it again"  # ADR 0153
 MOD = "scene-cards"  # <chapter>/scene-cards/<event>/scene-card.json: the folder the mod reads (ADR 0113)
 _EVENT = re.compile(r"[a-z0-9_]+")
 
@@ -121,6 +129,8 @@ def _scene_card_for(
         loaded = pass2review.load_v2(data / name)
         if loaded is None:
             return NOT_REVIEWED  # no v2 file (v1 drafts are never reshaped)
+        if made_elsewhere(data, store, name):  # ADR 0153: a card of other footage never goes out
+            return MOVED_SINCE
         if blocked and name in blocked:
             return blocked[name]
         doc, sha = loaded
@@ -306,10 +316,18 @@ def outdated(data: Path, good: dict[str, tuple[Path, dict]], chapter: str = "*")
 
 
 def export(data: Path, store: Store) -> list[Path]:
-    scenes = load_scenes(data, store)
+    every = load_scenes(data, store, keep_dropped=True)
+    scenes = [s for s in every if not s.dropped]
     views = scene_views(scenes, store)
+    gone = drops(store)
     written: list[Path] = []
-    for chapter in sorted({s.chapter for s in scenes}):
+    for s in every:
+        # ADR 0150: its exported scene card goes with it, its mod card below. card.json stays: only Pass 2 of this
+        # scene reads it, and without a current draft Bring back could not write it again
+        if s.dropped:
+            (data / s.scene / "scene-card.json").unlink(missing_ok=True)
+    # every chapter, one with all its scenes dropped too: its confirmed file must say so
+    for chapter in sorted({s.chapter for s in every}):
         done = [
             v
             for v in views.values()
@@ -335,8 +353,16 @@ def export(data: Path, store: Store) -> list[Path]:
         )
         if skipped:
             doc["skipped"] = [{"id": s.id, "start": s.start, "end": s.end} for s in skipped]
+        dropped = sorted(
+            (d for d in gone.values() if d.chapter == chapter and d.scene not in views),
+            key=lambda d: d.start,
+        )
+        if dropped:
+            doc["dropped"] = [{"id": d.scene, "start": d.start, "end": d.end} for d in dropped]
         _write_atomic(out, json.dumps(doc, indent=1))
         written.append(out)
+        if (data / chapter).is_dir():  # ADR 0153: pass 2 reads the moved line times from here
+            write_moved(data / chapter, store)
         marked = choices.write_choices(data / chapter, chapter, choices.marks(store, chapter))
         if marked is not None:
             written.append(marked)
@@ -373,9 +399,9 @@ def export(data: Path, store: Store) -> list[Path]:
                 # the check cannot see a scene whose borders are not settled
                 how = "settle its borders first" if name in unsettled else "run fleet-pass2 check"
                 print(f"{name}: what its card dropped is not compared yet: {how}")
-    for name, v in views.items():  # before the outdated cards are removed
-        if name not in good and v.borders.kind == "movie" and _EVENT.fullmatch(v.borders.event or ""):  # fmt: skip
-            _keep_old_texts(data, name, data / v.borders.chapter / MOD / v.borders.event / "scene-card.json")  # fmt: skip
+    for b in every:  # before the outdated cards are removed, a dropped scene's too
+        if b.scene not in good and b.kind == "movie" and _EVENT.fullmatch(b.event or ""):
+            _keep_old_texts(data, b.scene, data / b.chapter / MOD / b.event / "scene-card.json")
     for name, why in bad.items():
         print(f"{name}: no card for the mod: {why}")
     for old in outdated(data, good):

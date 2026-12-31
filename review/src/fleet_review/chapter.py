@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .leftovers import Leftover, Stretch
 from .pages import status_of
-from .sources import SceneBorders, SourceError
+from .sources import SceneBorders, SourceError, apply_moved, moved_events
 from .state import QueueItem, SceneView
 
 BAND = 2  # frames either way: the acceptance check's tolerance (ADR 0051)
@@ -83,6 +83,12 @@ def load_run(folder: Path, source_sha256: str) -> Run:
     lines = _lines(folder / "lines.json", doc) if doc is not None else None
     if lines is None:
         notes.append("no segmenter run yet")
+    moved: dict = {}
+    if lines is not None:
+        try:  # ADR 0153: a placed scene's line times are those heard at its new place
+            lines, moved = apply_moved(folder, lines), moved_events(folder)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            raise SourceError(f"{folder}: the moved lines cannot be read: {e}") from e
 
     def same_video(name: str) -> dict | None:
         found = _read(folder / name)
@@ -100,6 +106,8 @@ def load_run(folder: Path, source_sha256: str) -> Run:
         heard = heard_doc.get("heard")
         if not isinstance(heard, dict) or not all(isinstance(v, str) for v in heard.values()):
             raise SourceError(f"{folder / 'heard.json'}: heard is not an object of texts")
+        # what was heard at a moved scene's old place is not what its lines sound like now
+        heard = {k: v for k, v in heard.items() if k.rpartition(":")[0] not in moved}
     return Run(folder, lines, heard, report, notes)
 
 
@@ -147,6 +155,7 @@ def chapter_payload(
     skipped: Sequence[Stretch] = (),
     extent_end: float = 0.0,
     texts: dict[tuple[str, int], str] | None = None,
+    heard: dict[str, list[str]] | None = None,
 ) -> dict:
     """GET /api/chapter/{chapter}: ids, numbers, states and each line's script text (`texts`, keyed by event and
     order; ADR 0093), never heard text. `leftovers` and `skipped` are this chapter's (ADR 0090); `extent_end` is
@@ -190,7 +199,15 @@ def chapter_payload(
         "acceptance": acceptance(run),
         "notes": run.notes,
         "leftovers": [
-            {"start": x.start, "end": x.end, "url": x.url, "before": x.before, "after": x.after}
+            {
+                "start": x.start,
+                "end": x.end,
+                "url": x.url,
+                "before": x.before,
+                "after": x.after,
+                # ADR 0153: the scenes heard there, only where one is
+                **({"heard": heard[x.address]} if heard and x.address in heard else {}),
+            }
             for x in leftovers
         ],
         "skipped": [{"id": x.id, "start": x.start, "end": x.end} for x in skipped],

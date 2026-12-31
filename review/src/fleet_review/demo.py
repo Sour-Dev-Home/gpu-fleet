@@ -13,7 +13,7 @@ from itertools import pairwise
 from pathlib import Path
 
 from . import names, pass2rules
-from .sources import border_sha, load_scenes
+from .sources import border_sha, story_scenes
 from .store import Store
 
 MARKER = ".fleet-review-demo"
@@ -601,7 +601,7 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
     if data.exists() and any(data.iterdir()) and not (data / MARKER).exists():
         raise DemoError(f"{data} has files and is not a demo folder; pick an empty or new one")
     written = [MARKER, VIDEO, "d1", "d1/borders.json", "d1/lines.json", "d1/heard.json", "d1/report.json",
-               "d1/names.json", "d1/bible.draft.json", "d1-s001", "d1-s001/manifest.tsv", "d1-s001/pass2-draft.json",
+               "d1/names.json", "d1/bible.draft.json", "d1/missed.json", "d1/lines.moved.json", "d1-s001", "d1-s001/manifest.tsv", "d1-s001/pass2-draft.json",
                "d1-s001/pass2.failed.json", "d1-s002", "d1-s002/card-draft.json", "d1-s002/manifest.tsv", "d1-s002/pass2-draft.json",
                "d1-s002/pass2.json", "d1-s003", "d1-s003/manifest.tsv", "d1-s003/pass2-draft.json", "d1-s003/pass2.json", "review", "review/corrections.db", "review/pass2-config.json",
                "review/speech-rate.json", "review/speech-rate.prev.json", "review/reference-scenes.json", "table", "table/script-table.jsonl",
@@ -657,6 +657,8 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
         for state in (
             "bible.places.json",
             "bible.placed.json",
+            "missed.json",  # a browser check's own (ADR 0153)
+            "lines.moved.json",
         ):  # the last run's clicks and answers (ADR 0080)
             (data / "d1" / state).unlink(missing_ok=True)
         # ADR 0114: the movie's two short gaps stay two cues here (the editor pages and checks walk through them)
@@ -672,7 +674,7 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
         names.migrate_chapter(data, store, "d1", data / "table")
         # then the views as the page computes them: the table's speakers with no record row are guarded in d1 too
         # (ADR 0085, re-review N1), so the demo does not open on an "out of date" file
-        names.mirror(data, store, data / "table", load_scenes(data))
+        names.mirror(data, store, data / "table", story_scenes(data, store))
         _seed(store, {s["scene"]: border_sha(s) for s in SCENES})
     finally:
         store.close()

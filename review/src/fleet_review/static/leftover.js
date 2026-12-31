@@ -16,7 +16,7 @@
   // Make it a scene needs the start before the end; #dirty (review.js) says so while it is disabled (rule 3)
   const acts = choices[0]?.closest(".acts");
   const settle = () => {
-    for (const b of choices) b.disabled = busy || (b === make && bad());
+    for (const b of choices) b.disabled = busy || ((b === make || "primary" in b.dataset) && bad());
     // in flight the choices are disabled with no reason line: aria-busy says why (fix wave 2)
     if (busy) acts?.setAttribute("aria-busy", "true"); else acts?.removeAttribute("aria-busy");
     if (make && !busy && bad()) make.setAttribute("aria-describedby", "dirty");
@@ -31,6 +31,10 @@
       settle();
       const body = { action: b.dataset.choice };
       if (body.action === "scene") Object.assign(body, { start: +start.value, end: +end.value });
+      // a missed scene (ADR 0153): the page's primary sends the sliders, another one its own place
+      if (body.action === "found")
+        Object.assign(body, { event: b.dataset.event, start: +(b.dataset.start ?? start.value),
+                              end: +(b.dataset.end ?? end.value) });
       const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" },
                                    body: JSON.stringify(body) }).catch(() => null);
       if (r && r.ok) {

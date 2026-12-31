@@ -1333,6 +1333,43 @@ test("the save state: untouched, moved, moved back, invalid by end and by start"
     { bad: true, dirty: true, why: "Fix the start first", error: { row: "start", text: "After the end" } });
   assert.equal(BDP.state({ ...base, start: 30, savedStart: 30, savedEnd: 30 }).bad, true); // equal is invalid
 });
+test("lost lines (ADR 0151): what a moved border cuts off and what it takes in", () => {
+  const shown = { start: 10, end: 30 };
+  const lines = [
+    ["ch1-s002", 14, 15, "d:1"], ["ch1-s002", 28, 29, "d:2"], ["ch1-s002", 29, 29.5, "d:2"], // one line, two pieces
+    ["ch1-s002", 40, 41, "d:3"], // already outside the shown borders: not this move's doing
+    ["ch1-s003", 37, 38, "d:4"], ["ch1-s003", 45, 46, "d:5"],
+  ];
+  const lost = now => plain(BDP.lost(lines, "ch1-s002", shown, now));
+  assert.deepStrictEqual(lost(shown), []);
+  assert.deepStrictEqual(lost({ start: 10, end: 29 }), [{ scene: "ch1-s002", own: true, at: [29] }]); // the cut piece
+  assert.deepStrictEqual(lost({ start: 14, end: 29.5 }), []); // exactly on a border is inside
+  assert.deepStrictEqual(lost({ start: 14.0004, end: 30 }), []); // within EPS
+  assert.deepStrictEqual(lost({ start: 15, end: 50 }), [
+    { scene: "ch1-s003", own: false, at: [37, 45] }, { scene: "ch1-s002", own: true, at: [14] }]);
+  assert.deepStrictEqual(lost({ start: 10, end: 37 }), []); // touching a neighbour's line is not covering it
+  assert.deepStrictEqual(plain(BDP.lost(lines, "ch1-s002", { start: 10, end: 38 }, { start: 10, end: 39 })), []);
+});
+test("lost lines on an unmoved page (ADR 0151): this scene's own lines already outside its borders", () => {
+  const lines = [
+    ["ch1-s002", 14, 15, "d:1"], ["ch1-s002", 40, 41, "d:3"], ["ch1-s002", 42, 43, "d:3"], // one line, two pieces
+    ["ch1-s002", 900, 901, "d:6"], // too far for the sliders: its time is still said
+    ["ch1-s003", 37, 38, "d:4"], // another scene's is not this page's business
+  ];
+  const outside = shown => plain(BDP.outside?.(lines, "ch1-s002", shown));
+  assert.deepStrictEqual(outside({ start: 10, end: 30 }), [{ scene: "ch1-s002", own: true, stays: true, at: [40, 900] }]);
+  assert.deepStrictEqual(outside({ start: 10, end: 901 }), []);
+  assert.equal(BDP.lostSays({ scene: "ch1-s002", own: true, stays: true, at: [40] }).join("|"),
+    "1 line of this scene| is outside these borders, at ");
+  assert.equal(BDP.lostSays({ scene: "ch1-s002", own: true, stays: true, at: [40, 900] }).join("|"),
+    "2 lines of this scene| are outside these borders, at ");
+});
+test("lost lines in words", () => {
+  assert.equal(BDP.lostSays({ scene: "ch1-s003", own: false, at: [37, 45] }).join("|"), "2 lines of ch1-s003| are inside these borders, at ");
+  assert.equal(BDP.lostSays({ scene: "ch1-s003", own: false, at: [37] }).join("|"), "1 line of ch1-s003| is inside these borders, at ");
+  assert.equal(BDP.lostSays({ scene: "ch1-s002", own: true, at: [14] }).join("|"), "1 line of this scene| is cut off, at ");
+  assert.equal(BDP.lostSays({ scene: "ch1-s002", own: true, at: [14, 20] }).join("|"), "2 lines of this scene| are cut off, at ");
+});
 test("every static script of the toast and the leftover page parses", () => {
   for (const f of ["toast-plan.js", "review.js", "leftover.js", "borders-plan.js"])
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);
@@ -2138,6 +2175,16 @@ test("pipeline: one action per state", () => {
   assert.equal(act("cast", { status: "yours", url: "/names" }).word, "Confirm the names");
   assert.equal(act("cast", { status: "yours", url: "/chapter/ch2/bible" }).word, "Confirm the cast");
   assert.equal(PP.action({ key: "pass1", status: "done" }), null);
+});
+
+test("pipeline: a step shut by lost lines keeps Start, says why and names the scene (ADR 0151)", () => {
+  const shut = { scene: "ch1-s002", why: "has 1 line outside its borders." };
+  const act = (over, busy = null) => plain(PP.action(pstep("pass2", over), busy));
+  assert.deepEqual(act({ shut }), { word: "Start", primary: true, kind: "start", why: shut.why, scene: "ch1-s002" });
+  assert.equal(act({ shut, status: "failed" }).why, shut.why);
+  assert.deepEqual(act({ shut: { scene: null, why: "lines.json cannot be read: run Find scenes again." } }),
+    { word: "Start", primary: true, kind: "start", why: "lines.json cannot be read: run Find scenes again." });
+  assert.equal(act({ shut: null }).why, null);
 });
 
 test("pipeline: the cast step's three parts", () => {

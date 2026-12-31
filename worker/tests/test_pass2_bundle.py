@@ -200,6 +200,23 @@ def test_a_confirmed_leftover_scene_is_kept_apart_and_the_chapter_still_loads(tm
     assert ch.leftovers == ["ch1-x001"]
 
 
+@pytest.mark.parametrize("dropped", [[], [{"id": "ch1-s001", "start": 80.0, "end": 100.0}]])
+def test_a_character_first_shown_in_a_dropped_scene_is_introduced_in_the_next(tmp_path, dropped):
+    # ADR 0150: a dropped scene is never described, so the player was never told who this is
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    ch1 = tmp_path / "data" / "ch1"
+    there = {"scene": "ch1-s001", "shots": [1], "via": "spoken"}
+    courier = {**COURIER, "first": {"scene": "ch1-s001", "shot": 1},
+               "appearances": [there, *COURIER["appearances"]]}  # fmt: skip
+    write(ch1 / "bible.json", {"schema": "bible-v1", "chapter": "ch1", "entities": [courier]})
+    doc = json.loads((ch1 / "borders.confirmed.json").read_text(encoding="utf-8"))
+    write(ch1 / "borders.confirmed.json", doc | ({"dropped": dropped} if dropped else {}))
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    got = bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0).bundle["bible"][0]
+    assert got["first_here"] is bool(dropped)
+    assert (got["first_entry"] is not None) is bool(dropped)
+
+
 def test_a_bible_counts_as_confirmed_only_if_it_matches_its_draft(tmp_path):
     make_chapter(tmp_path / "data", tmp_path / "table")
     ch_dir = tmp_path / "data" / "ch1"

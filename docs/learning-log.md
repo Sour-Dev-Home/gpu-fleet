@@ -2516,3 +2516,61 @@ maintainer's spot checks of the judge, and a gate that refuses a whole-chapter p
   passed, 5 rounds each. The first version of the test took 85 s to fail, because it kept knocking on a closed port.
 - **Concept: alive is not the same as reachable.** A process check said the app was up. Only asking it for a page showed
   the truth, which is why health checks make a request.
+
+## 2026-12-30: a scene can be marked "Don't describe" (ADR 0150)
+
+- **Built:** one button on the scene page. The scene leaves the queue, export and Pass 2; Undo or Bring back restores
+  it. Before, 14 scenes had been removed by script, each with a backup and a copy test.
+- **Failed on the way: Bring back could not be clicked.** The list row's link stretches over the whole row and covered
+  the button. The server tests passed; only the browser check, which clicks by position, saw it.
+- **Concept: a soft delete is a fact every reader must honour.** The row itself took a few lines. The work was the
+  readers: names and the story bible also had to learn that a scene can be there and not be described.
+- **Failed in review: changing what one side writes left the other side behind.** The app moved a reveal out of a
+  dropped scene only when `names.json` was next written, so until then the worker read a name as never shown. Fixed on
+  the reading side: dropped scenes stay in the story order. Export also deleted a `card.json` it could not rebuild.
+- **Concept: fix a derived view where it is read.** A rewrite would have changed a file other scenes are hashed from;
+  reading it differently changes nothing already written.
+
+## 2026-12-30: a border that loses a line says so (ADR 0151)
+
+- **Built:** red notes while a border moves, "Save anyway", a shut Pass 2 step that names the scene, and weak lines
+  outside the borders kept out of Pass 2's timing.
+- **Failed on the way: the filter alone would have rewritten finished work.** Pass 2's cache key is a hash of what it
+  sends. Leaving a line out changed it, so a reviewed scene would have been asked again and its review marked stale.
+  The test that showed it came first; a current file is now recognised under either key.
+- **Concept: a content-addressed cache makes every input rule a migration.** Change how the input is built and every
+  old entry misses, unless the old key is still accepted.
+- **Failed in review: the gate checked fewer scenes than the run wrote.** It looked at the scenes still to write, and
+  the command wrote the whole chapter. The test used a hand-made file, which the worker skips anyway, so it passed. The
+  run now names its scenes with `--scene`, and the test uses a machine-written one.
+- **Concept: a check and the action it guards must be handed the same set.** Two lists worked out apart drift.
+
+## 2026-12-30: transcription failed and said nothing
+
+- **Failed: Whisper returned one segment of up to about 295 s holding about 6 words,** where people were talking. It was
+  cached as a normal result, so the scenes in it were never found.
+- **Numbers:** 35 stretches, about 75 minutes of the 22-hour video. Five of them had been redone by hand.
+- **Fix:** a segment over 40 s with under 0.2 words a second is transcribed again in 28 s pieces (ADR 0152).
+- **Concept: a successful call is not a good result.** Check what a model returned before caching it as the answer.
+
+## 2026-12-30: missed scenes are found by their speech (ADR 0153)
+
+- **Failed first: finding cutscenes by the hidden on-screen display.** The search learnt its "display" from the gaps.
+  A control on the 27 confirmed scenes showed it had learnt the dialogue box: it read 21 of 27 cutscenes as gameplay. A
+  second mark, with the box ruled out, showed in none of the 27, but it is 8 pixels at quarter size, and a second way of
+  learning it picked up the box again.
+- **What the control showed:** a detector learnt only from unlabelled time can learn something true about that time and
+  wrong for the question. Run it on known answers before believing it.
+- **Built instead:** each event's lines searched on their own over the whole transcript, and one click to move the
+  scene there. By hand this had found three removed scenes: 16 of 22 lines over 94 s, 7 of 8 over 55 s, 9 of 9 over
+  42 s. Single matches against the whole script had pointed at unrelated events, hence 3 lines.
+- **Concept: keep a person's change beside a machine's output, not inside it.** The new line times live in their own
+  file: a segmenter re-run cannot undo them, and no other scene's cache key changes.
+- **Failed in review: a new overlay reached only some readers.** The queue applied the moves; the names writer loaded
+  the scenes without the log, so it could hide a known name again or withhold the whole file. Now one loader serves
+  every names caller.
+- **Failed in review: Undo was exact from the toast and not from History.** A move is three rows and History reverted
+  one. And an Undo of a revert copies a row, so the copy looked newer than a drop made after the original.
+- **Failed in review: the guard compared one direction and one caller.** Export held back a card made at the old place;
+  the pipeline step did not know why, and a card made at the new place went out after the move was reverted.
+- **Concept: what a person does as one action must be undone as one, and a copied row keeps the age of its original.**

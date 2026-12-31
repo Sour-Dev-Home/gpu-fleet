@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .bundle import SceneInput, budget, cache_key, checks_doc
+from .bundle import SceneInput, budget, cache_key, checks_doc, current_keys
 from .rules import IMPORTANCE, PROPOSES, run_in, script_runs, validate_answer
 
 PROMPT = "pass2-v8"  # v7 plus a setup-only card and orientation, the recap carrying the story, and a movie cue of one or two short sentences with no gap limit (ADR 0115); v7 was v6 plus the movie cue paragraph: one full sentence that fits its gap (ADR 0114); v6 was v5 plus each entry's own shots' descriptions and no dialogue words (ADR 0105); v5 was v4 plus each shot's prose description (ADR 0104); v4 added each bible entity's via, seen or spoken (ADR 0097); v3 added the caps (ADR 0096)
@@ -545,7 +545,8 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
     key = cache_key(inp, digest, version)
     if out_path.is_file():
         try:
-            if json.loads(out_path.read_text(encoding="utf-8")).get("key") == key:
+            old = json.loads(out_path.read_text(encoding="utf-8")).get("key")
+            if old in current_keys(inp, digest, version):
                 drop_failed(
                     out_path
                 )  # the scene is written and current: an older failed answer is stale

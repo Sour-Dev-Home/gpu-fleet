@@ -3,6 +3,8 @@ rewrite them while the app runs."""
 
 import dataclasses
 import datetime
+import hashlib
+import re
 import threading
 from contextlib import asynccontextmanager
 from math import isfinite
@@ -25,6 +27,8 @@ from . import (
     editor,
     leftovers,
     listen,
+    lostlines,
+    missed,
     namecands,
     names,
     pages,
@@ -42,15 +46,22 @@ from .media import Media, snap
 from .runner import PASS1, AlreadyRunning, ConfigError, RequeueFailed, Runner, check_scene
 from .security import inside, install_guard
 from .sources import (
+    DROP,
+    PLACE,
     SourceError,
     border_sha,
     canonical_sha,
+    drops,
     load_card_draft,
     load_scenes,
+    place_entry,
+    story_scenes,
     validate_card,
+    write_moved,
 )
 from .state import (
     EPS,
+    PLACED,
     STAGES,
     Progress,
     QueueItem,
@@ -65,6 +76,7 @@ from .state import (
 from .store import StaleUndo, Store
 
 LEFTOVER_LOCK = threading.Lock()  # the check that a leftover still exists and its rows are one step
+DROP_LOCK = threading.Lock()  # as above, for "Don't describe" and Bring back (two tabs)
 
 PLACES_LOCK = (
     threading.Lock()
@@ -152,10 +164,22 @@ def decision_for(lo, scenes, views, lines: list[dict] | None, has_table: bool) -
     )
 
 
+def span_inside(lo, start, end) -> tuple[float, float]:
+    """A start and end a request chose inside the leftover, or a 400."""
+    try:
+        start, end = round(float(start), 3), round(float(end), 3)
+    except (TypeError, ValueError) as e:
+        raise HTTPException(400, "start and end are seconds") from e
+    if not (isfinite(start) and isfinite(end) and lo.start - EPS <= start < end <= lo.end + EPS):
+        raise HTTPException(400, "start and end must stay inside the leftover, start before end")
+    return start, end
+
+
 def proxy_jobs(data: Path, store: Store) -> list[tuple[Path, str, tuple[float, float]]]:
     """What `serve` builds at start: one proxy per chapter whose source video exists inside the data folder."""
     data = data.resolve()
-    views = scene_views(load_scenes(data, store), store)
+    # dropped scenes too (ADR 0150): a drop or its Undo never changes a chapter's proxy
+    views = scene_views(load_scenes(data, store, keep_dropped=True), store)
     spans = chapter_spans(views.values())
     jobs, seen = [], set()
     for v in views.values():
@@ -217,11 +241,22 @@ def create_app(
         scenes = load_scenes(data, store)
         return scenes, scene_views(scenes, store), drafts(scenes)
 
-    def view_of(scene: str):
+    def all_scenes():
+        """Dropped scenes too (ADR 0150), marked."""
+        return load_scenes(data, store, keep_dropped=True)
+
+    def view_of(scene: str, dropped_ok: bool = False):
+        """A dropped scene (ADR 0150) is a 409 for whatever would write to it; `dropped_ok`: its page and what that
+        page reads, which get the scene's own borders, with no neighbour applied."""
         scenes, views, ds = state()
-        if scene not in views:
+        if scene in views:
+            return scenes, views[scene], ds
+        gone = next((s for s in all_scenes() if s.scene == scene and s.dropped), None)
+        if gone is None:
             raise HTTPException(404, f"no scene {scene}")
-        return scenes, views[scene], ds
+        if not dropped_ok:
+            raise HTTPException(409, f"{scene} is not described: reload")
+        return [*scenes, gone], scene_views([gone], store)[scene], drafts([gone])
 
     def names_model(scenes):
         """What the names page, its queue item and the bible's link share (ADR 0070), computed and never written:
@@ -259,14 +294,15 @@ def create_app(
         table, an unreadable table, lines or borders, or a chapter the table has no rows for refuses the change (400,
         nothing logged), so no logged change can leave a stale view."""
         try:
-            chapters, by, captured, every = names.inputs(data, table, load_scenes(data))
+            scenes = story_scenes(data, store)
+            chapters, by, captured, every = names.inputs(data, table, scenes)
             if every is None:
                 raise HTTPException(400, names.no_table(data, table))
             return names.build_views(record, chapters, by, captured, every=every)
         except (SourceError, names.RecordError) as e:
             raise HTTPException(400, f"nothing saved: {e}") from e
 
-    def names_once(scenes):
+    def names_once():
         """One request's names model: `names_model` on the first call, its answer (or SourceError) on every later one.
         Never kept across requests: other processes write the files and the database."""
         got: list = []
@@ -274,7 +310,7 @@ def create_app(
         def model():
             if not got:
                 try:
-                    got.append((names_model(scenes), None))
+                    got.append((names_model(story_scenes(data, store)), None))
                 except SourceError as e:
                     got.append((None, e))
             value, error = got[0]
@@ -294,10 +330,11 @@ def create_app(
             return []
         return namecands.queue_items(model[5], first, model[6])
 
-    def scene_orders(scenes) -> dict[str, list[str]]:
-        """Each chapter's scenes in time order: how bible.json orders seen appearances (ADR 0097)."""
+    def scene_orders() -> dict[str, list[str]]:
+        """Each chapter's scenes in time order: how bible.json orders seen appearances (ADR 0097). Dropped scenes
+        (ADR 0150) stay in: the bible's cards still name them, and a drop must not change the confirmed bible."""
         out: dict[str, list[str]] = {}
-        for s in sorted(scenes, key=lambda s: s.start):
+        for s in sorted(all_scenes(), key=lambda s: s.start):
             out.setdefault(s.chapter, []).append(s.scene)
         return out
 
@@ -311,11 +348,17 @@ def create_app(
         """ADR 0102: (scene, doc) -> whether a hand-made pass2.json's inputs changed after Use. A scene whose inputs
         cannot be read gets no item (never a failed queue); the rates and the script table are read once per queue
         load."""
-        rates, every = [], []
+        rates, every, told = [], [], []
+
+        def with_dropped() -> list:
+            """Dropped scenes too (ADR 0150): a name shown in one is still known after it."""
+            if not told:
+                told.append(all_scenes())
+            return told[0]
 
         def rows_of(events: set[str]) -> list[dict] | None:
             if not every:
-                every.append(listen.table_rows(table, {s.event for s in scenes}))
+                every.append(listen.table_rows(table, {s.event for s in with_dropped()}))
             rows = every[0]
             return None if rows is None else [r for r in rows if r.get("scene") in events]
 
@@ -325,7 +368,7 @@ def create_app(
                     rates.append(editor_rates())
                 view = views[scene]
                 folder = chapter_dirs(data, scenes)[view.borders.chapter]
-                ctx = listen.context(data, scenes, view, folder, table, rows_of)
+                ctx = listen.context(data, with_dropped(), view, folder, table, rows_of)
                 return editor.is_stale(ctx, *rates[0], doc)
             except (SourceError, HTTPException, OSError, ValueError):
                 return False
@@ -334,8 +377,10 @@ def create_app(
 
     def extra_items(scenes, views, names_of):
         first = first_scenes(scenes)
+        gone = {s.scene for s in all_scenes() if s.dropped}
+        asked = bible.queue_items(chapter_dirs(data, scenes), first, store, scene_orders())
         return (
-            bible.queue_items(chapter_dirs(data, scenes), first, store, scene_orders(scenes))
+            [i for i in asked if i.scene not in gone]
             + names_items(first, names_of)
             + pass2review.scene_cards(
                 pass2review.queue_items(data, scenes, store, hand_stale(scenes, views))
@@ -424,7 +469,7 @@ def create_app(
             scenes,
             store,
             ds,
-            more=extra_items(scenes, views, names_of or names_once(scenes)),
+            more=extra_items(scenes, views, names_of or names_once()),
             not_run=not_run if runner else None,
             leftover_items=leftover_items(scenes, views),
             skips=skipped,
@@ -487,7 +532,7 @@ def create_app(
         folder = chapter_dirs(data, scenes).get(chapter)
         try:
             st = (
-                bible.bible_state(folder, chapter, store, scene_orders(scenes).get(chapter))
+                bible.bible_state(folder, chapter, store, scene_orders().get(chapter))
                 if folder is not None
                 else None
             )
@@ -505,7 +550,7 @@ def create_app(
     def queue_progress(chapter: str) -> Progress:
         scenes, views, ds = state()
         chapter_of = {s.scene: s.chapter for s in scenes}
-        names_of = names_once(scenes)
+        names_of = names_once()
         items = queue(scenes, ds, names_of)
         done = stage_done(chapter, scenes, views, ds, items, names_of)
         return progress(items, chapter_of, chapter, done)
@@ -559,7 +604,7 @@ def create_app(
     def home(view: str = ""):
         """The queue as one card (ADR 0092), or every item grouped by stage with `?view=all`."""
         scenes, views, ds = state()
-        names_of = names_once(scenes)
+        names_of = names_once()
         items = queue(scenes, ds, names_of)
         cards = deck(items)
         chapters = list(chapter_dirs(data, scenes))
@@ -595,7 +640,7 @@ def create_app(
                     for s in scenes
                     if s.chapter == chapter and (v := views.get(s.scene)) is not None
                 ],
-                extent=leftovers.extent(chapter, scenes, views) if chapter else None,
+                extent=leftovers.extent(chapter, scenes, views, store) if chapter else None,
                 decision=decision,
                 run_label=run_label,
                 agreement=agreement_table() if view == "all" else {},
@@ -657,7 +702,9 @@ def create_app(
     def scene_page(scene: str, widen: int = 0, at: float | None = None):
         if at is not None and not isfinite(at):
             raise HTTPException(400, "at must be a finite number of seconds")
-        _, view, ds = view_of(scene)
+        scenes, view, ds = view_of(scene, dropped_ok=True)
+        if view.borders.dropped:
+            return pages.scene_page(view, None, bool(widen), at)
         d = ds.get(scene)
         runs = (
             pages.run_section(scene, [runner.snapshot(scene, n) for n in runner.types])
@@ -670,11 +717,20 @@ def create_app(
             bool(widen),
             at,
             runs=runs,
+            lines=strong_lines_of(scenes, view.borders.chapter),
         )
+
+    def strong_lines_of(scenes, chapter: str) -> list[dict] | None:
+        """ADR 0151: the chapter's strong lines, a dropped scene's left out; None when they cannot be read."""
+        lines = lostlines.strong_lines(chapter_dirs(data, scenes)[chapter])
+        if lines is None:
+            return None
+        gone = {s.scene for s in all_scenes() if s.dropped}
+        return [x for x in lines if x["scene"] not in gone]
 
     @app.get("/scene/{scene}/listen", response_class=HTMLResponse)
     def listen_page(scene: str):
-        _, view, _ = view_of(scene)
+        _, view, _ = view_of(scene, dropped_ok=True)
         has_v2 = reviewed = unreadable = False
         sha = ""
         try:  # an unreadable pass2.json must not break the room: it just cannot mark texts reviewed
@@ -701,7 +757,10 @@ def create_app(
     @app.get("/chapter/{chapter}", response_class=HTMLResponse)
     def chapter_page(chapter: str):
         scenes, views, ds = state()
-        if chapter not in chapter_dirs(data, scenes):
+        folders = chapter_dirs(
+            data, all_scenes()
+        )  # one with every scene dropped is still a chapter
+        if chapter not in folders:
             raise HTTPException(404, f"no chapter {chapter}")
         # only ids, states and ends: no run files are read, so a bad heard.json cannot break this page
         items = {i.scene: i for i in build_queue(scenes, store, ds) if i.panel == "borders"}
@@ -716,12 +775,7 @@ def create_app(
         ]
         try:  # an unreadable bible file must not break the chapter page: the header says so
             bible_text = pages.bible_status(
-                bible.bible_state(
-                    chapter_dirs(data, scenes)[chapter],
-                    chapter,
-                    store,
-                    scene_orders(scenes).get(chapter),
-                )
+                bible.bible_state(folders[chapter], chapter, store, scene_orders().get(chapter))
             )
         except bible.BibleFileError:
             bible_text = "unreadable"
@@ -730,8 +784,15 @@ def create_app(
         summary = pages.chapter_summary(
             listed, lefts, leftovers.coverage(chapter, scenes, views, store)
         )
-        first = first_scenes(scenes)[chapter]  # the value the queue passes to leftover_item
+        first = first_scenes(scenes).get(chapter, "")  # the value the queue passes to leftover_item
         decisions = [(decision_of(lo, scenes, views), leftover_item(lo, first).key) for lo in found]
+        gone = [
+            (d.scene, d.start, d.end) for d in drops(store).values()
+            if d.chapter == chapter and d.scene not in views
+            and any(s.scene == d.scene and s.dropped for s in all_scenes())
+        ]  # fmt: skip
+        offered = missed_in(chapter, scenes, views, found)
+        first_found = next((x.url for x in found if x.address in offered), None)
         return pages.chapter_page(
             chapter,
             table is not None,
@@ -741,6 +802,8 @@ def create_app(
             decisions=decisions,
             first=first,
             runs_steps=runner is not None,
+            dropped=sorted(gone, key=lambda g: g[1]),
+            found=(sum(len(x) for x in offered.values()), first_found),
         )
 
     @app.get("/history/{scene}", response_class=HTMLResponse)
@@ -758,10 +821,8 @@ def create_app(
 
     @app.get("/media/{scene}/preview")
     def preview(scene: str, request: Request):
-        _, views, _ = state()
-        if scene not in views:
-            raise HTTPException(404, f"no scene {scene}")
-        view = views[scene]
+        _, view, _ = view_of(scene, dropped_ok=True)
+        views = scene_views(all_scenes(), store)  # the spans proxy_jobs built
         lo, hi = pages.window(view, widen=True)
         lo = snap(lo)  # the same value the page was given
         try:
@@ -829,8 +890,9 @@ def create_app(
             if name is not None and name in views
             for t in views[name].borders.cuts
         ]
+        offered = missed_in(chapter, scenes, views, found).get(lo.address, [])
         return pages.leftover_page(
-            decision_of(lo, scenes, views), cuts, [x for x in found if x != lo]
+            decision_of(lo, scenes, views), cuts, [x for x in found if x != lo], offered
         )
 
     @app.get("/media/leftover/{chapter}/{span}/preview")
@@ -865,12 +927,14 @@ def create_app(
     @app.post("/api/leftover/{chapter}/{span}")
     def leftover_action(chapter: str, span: str, body: dict):
         action = body.get("action")
-        if action not in ("before", "after", "scene", "skip"):
-            raise HTTPException(400, "action must be before, after, scene or skip")
+        if action not in ("before", "after", "scene", "skip", "found"):
+            raise HTTPException(400, "action must be before, after, scene, skip or found")
         if body.get("reason") is not None and not isinstance(body.get("reason"), str):
             raise HTTPException(400, "reason is text")
         with LEFTOVER_LOCK:  # the check and the rows are one step
             scenes, views, _, lo = leftover_of(chapter, span)
+            if action == "found":
+                return place_scene(chapter, lo, scenes, views, body)
             n = leftovers.secs(lo.seconds)
             if action in ("before", "after"):
                 name = lo.before if action == "before" else lo.after
@@ -909,17 +973,7 @@ def create_app(
                     reason=body.get("reason") or "nothing to describe here",
                 )
                 return {"recorded": [c.id], "said": f"Marked {n} s as nothing to describe."}
-            try:
-                start = round(float(body.get("start", lo.start)), 3)
-                end = round(float(body.get("end", lo.end)), 3)
-            except (TypeError, ValueError) as e:
-                raise HTTPException(400, "start and end are seconds") from e
-            if not (
-                isfinite(start) and isfinite(end) and lo.start - EPS <= start < end <= lo.end + EPS
-            ):
-                raise HTTPException(
-                    400, "start and end must stay inside the leftover, start before end"
-                )
+            start, end = span_inside(lo, body.get("start", lo.start), body.get("end", lo.end))
             entry = {"scene": new, "event": "", "kind": "leftover", "start": start, "end": end}
             rows = [
                 store.add(
@@ -956,7 +1010,7 @@ def create_app(
 
     @app.get("/media/{scene}/frame")
     def frame(scene: str, t: float):
-        _, view, _ = view_of(scene)
+        _, view, _ = view_of(scene, dropped_ok=True)
         if not isfinite(t) or t < 0:
             raise HTTPException(400, "t must be a finite number of seconds, 0 or more")
         out = media.frame(source_of(view), view.borders.source_sha256, t)
@@ -1003,6 +1057,27 @@ def create_app(
         # no next item: the page goes to the queue, and building it here as well only delayed that
         return {"recorded": recorded}
 
+    @app.post("/api/scene/{scene}/drop")
+    def drop_scene(scene: str, body: dict):
+        """ "Don't describe" (`on: true`) and Bring back (`on: false`), ADR 0150: one correction row, or its revert.
+        Nothing else is written, so an Undo of either restores the state exactly."""
+        on = body.get("on")
+        if not isinstance(on, bool):
+            raise HTTPException(400, "on must be true or false")
+        with DROP_LOCK:  # the check and the row are one step
+            if on:
+                _, view, _ = view_of(scene)
+                s = view.borders
+                value = {"chapter": s.chapter, "event": s.event,
+                         "start": view.start.value, "end": view.end.value}  # fmt: skip
+                c = store.add(scene, DROP, "set", value, based_on=s.sha256, producer="fleet-review")
+                return {"recorded": [c.id], "said": f"{scene} won't be described."}
+            _, view, _ = view_of(scene, dropped_ok=True)
+            if not view.borders.dropped:
+                raise HTTPException(409, f"{scene} is described already: reload")
+            c = store.revert(drops(store)[scene].correction.id)
+            return {"recorded": [c.id], "said": f"{scene} is back."}
+
     @app.post("/api/scene/{scene}/card")
     def save_card(scene: str, body: dict):
         _, view, ds = view_of(scene)
@@ -1034,9 +1109,143 @@ def create_app(
         )
         return {"recorded": [c.id]}
 
+    def mirror_moved(chapter: str) -> None:
+        folder = chapter_dirs(data, all_scenes()).get(chapter)
+        if folder is not None:
+            write_moved(folder, store)
+
+    def missed_in(chapter: str, scenes, views, gaps) -> dict[str, list[missed.Suggestion]]:
+        """ADR 0153: the missed scenes to offer on the chapter's leftovers `gaps`, by address. {} when the chapter
+        has no missed.json, or a file it is checked against cannot be read."""
+        folder = chapter_dirs(data, scenes).get(chapter)
+        if folder is None or not gaps:
+            return {}
+        sha = next(s.source_sha256 for s in scenes if s.chapter == chapter)
+        found = missed.read(folder, sha)
+        if not found:
+            return {}
+        try:
+            lines = load_run(folder, sha).lines or []
+        except SourceError:
+            return {}  # without the line times a well-placed scene cannot be told
+        listed = {
+            v.borders.event: v
+            for v in views.values()
+            if v.borders.chapter == chapter and v.borders.event
+        }
+        gone = {
+            d.event: d.scene
+            for d in drops(store).values()
+            if d.chapter == chapter and d.scene not in views and d.event not in listed
+        }
+        return missed.suggestions(found, listed, gone, gaps, lines)
+
+    def next_placed_id(chapter: str) -> str:
+        """A new id no scene and no place row, a reverted one included, ever had; the segmenter counts -s only."""
+        pat = re.compile(rf"{re.escape(chapter)}-m(\d{{3,}})")
+        used = [c.scene for c in store.history() if c.target == PLACE]
+        used += [s.scene for s in all_scenes()]
+        n = max((int(m.group(1)) for x in used if (m := pat.fullmatch(x))), default=0)
+        return f"{chapter}-m{n + 1:03d}"
+
+    def pass2_sha(scene: str) -> str | None:
+        """What a place row and its revert keep of the pass2.json there is now (sources.made_elsewhere)."""
+        path = data / scene / "pass2.json"
+        return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+
+    def move_confirms(put) -> list:
+        """The border confirmations made with a place row: add_many numbered them right after it."""
+        out = []
+        for row in (store.get(put.id + 1), store.get(put.id + 2)):
+            if row is None or row.scene != put.scene or row.reason != PLACED:
+                break
+            if row.target not in ("border.start", "border.end"):
+                break
+            out.append(row)
+        return out
+
+    def revert_move(put):
+        """A move is three rows, and History reverts them as one (ADR 0153): a border confirmation left alone would
+        go on hiding the approval before it. The place row's revert."""
+        with LEFTOVER_LOCK:
+            undone = {c.supersedes for c in store.history(put.scene) if c.kind == "revert"}
+            if put.id in undone:
+                raise HTTPException(400, f"correction {put.id} is already reverted")
+            rows = [put, *(c for c in move_confirms(put) if c.id not in undone)]
+            seen = {"described": pass2_sha(put.scene)}
+            return store.add_many(
+                [{"scene": c.scene, "target": c.target, "kind": "revert",
+                  "value": seen if c.target == PLACE else None, "supersedes": c.id} for c in rows]
+            )[0]  # fmt: skip
+
+    def restore_move(undone_by):
+        """History's Undo of that: the three rows again. A border row that a later save was hiding stays reverted,
+        so the save still counts. The place row's copy."""
+        with LEFTOVER_LOCK:
+            put = store.get(undone_by.supersedes)
+            newest = [c for c in store.history(put.scene) if c.target == PLACE][-1]
+            if newest.id != undone_by.id:
+                raise HTTPException(409, "changed since: reload")
+            copies = [(put, {**put.value, "described": pass2_sha(put.scene)})]
+            for c in move_confirms(put):
+                last = [x for x in store.history(c.scene) if x.target == c.target][-1]
+                if last.kind != "revert" or last.supersedes != c.id:
+                    raise HTTPException(409, "changed since: reload")
+                now = store.effective(c.scene, c.target)
+                if now is None or now.id < c.id:
+                    copies.append((c, c.value))
+            return store.add_many(
+                [{"scene": c.scene, "target": c.target, "kind": c.kind, "value": value,
+                  "based_on": c.based_on, "producer": c.producer,
+                  "reason": f"undoes revert #{undone_by.id}" if c.target == PLACE else PLACED}
+                 for c, value in copies]
+            )[0]  # fmt: skip
+
+    def place_scene(chapter: str, lo, scenes, views, body: dict) -> dict:
+        """ "Move it here", "Bring it back here", "Add it here" (ADR 0153): one place row and the two border
+        confirmations on it, in one transaction, so the toast's Undo restores the state exactly."""
+        gaps = leftovers.find(chapter, scenes, views, store)
+        offered = missed_in(chapter, scenes, views, gaps).get(lo.address, [])
+        s = next((x for x in offered if x.event == body.get("event")), None)
+        if s is None:
+            raise HTTPException(409, "this scene is not offered here any more: reload")
+        start, end = span_inside(lo, body.get("start", s.start), body.get("end", s.end))
+        scene = s.scene or next_placed_id(chapter)
+        was = None
+        if s.action == "move":
+            was = [views[scene].start.value, views[scene].end.value]
+        elif s.action == "back":
+            was = [drops(store)[scene].start, drops(store)[scene].end]
+        sha = next(x.source_sha256 for x in scenes if x.chapter == chapter)
+        described = pass2_sha(scene)
+        value = {"chapter": chapter, "event": s.event, "kind": s.kind, "start": start, "end": end,
+                 "was": was, "lines": list(s.lines), "described": described}  # fmt: skip
+        based_on = border_sha(place_entry(scene, s.event, s.kind, start, end))
+        by = {"scene": scene, "producer": "fleet-review"}
+        put = {**by, "target": PLACE, "kind": "set", "value": value, "based_on": sha}
+        confirms = [
+            {**by, "target": f"border.{k}", "kind": "confirm", "value": v, "based_on": based_on,
+             "reason": PLACED}
+            for k, v in (("start", start), ("end", end))
+        ]  # fmt: skip
+        rows = store.add_many([put, *confirms])
+        mirror_moved(chapter)
+        at = leftovers.clock(start)
+        said = {
+            "move": f"{scene} moved to {at}.",
+            "back": f"{scene} is back, at {at}.",
+            "add": f"Added {scene} at {at}.",
+        }[s.action]
+        if described:
+            said += " It was described at its old place: describe it again."
+        return {"recorded": [c.id for c in rows], "said": said}
+
     def mirror_places_after(row) -> None:
         """A place click or a bible card that a revert or its undo changed: bible.places.json follows (ADR 0080),
-        only for the draft the row was made on."""
+        only for the draft the row was made on. A move (ADR 0153): lines.moved.json follows."""
+        if row.target == PLACE:
+            mirror_moved(row.value["chapter"])
+            return
         if row.target not in (bible.PLACE, bible.TARGET):
             return
         folder = chapter_dirs(data, state()[0]).get(row.scene)
@@ -1075,6 +1284,10 @@ def create_app(
                 except Exception as e:  # noqa: BLE001 - any write failure: the log has the row
                     return _names_unfinished(data, c.id, names.current(store)[0], e)
             return JSONResponse({"recorded": [c.id]})
+        if c0 is not None and c0.target == PLACE and c0.kind != "revert":
+            c = revert_move(c0)
+            mirror_places_after(c0)
+            return JSONResponse({"recorded": [c.id]})
         try:
             c = store.revert(correction_id)
         except KeyError as e:
@@ -1091,6 +1304,10 @@ def create_app(
         r0 = store.get(correction_id)
         if r0 is not None and r0.target == names.TARGET:
             raise HTTPException(400, "the names keep their own Undo")
+        if r0 is not None and r0.target == PLACE and r0.kind == "revert":
+            c = restore_move(r0)
+            mirror_places_after(c)
+            return JSONResponse({"recorded": [c.id]})
         try:
             c = store.undo_revert(correction_id)
         except KeyError as e:
@@ -1110,7 +1327,7 @@ def create_app(
                 raise HTTPException(
                     409, "no names record yet: run fleet-review names-migrate --chapter ch1"
                 )
-            scenes = load_scenes(data)
+            scenes = story_scenes(data, store)
             if table is None:
                 raise HTTPException(400, names.no_table(data, table))
             if body.get("based_on") != canonical_sha(record):
@@ -1164,7 +1381,7 @@ def create_app(
         `decide`: a row id to put on the card (the table's "decide it in the card"), when that name is to decide."""
         if names.current(store)[0] is None:
             return pages.names_page({"migrated": False, "has_table": table is not None})
-        scenes = load_scenes(data)
+        scenes = story_scenes(data, store)
         try:
             model = names_model(scenes)
         except SourceError as e:  # a broken table: the page says so, never a 500
@@ -1186,29 +1403,42 @@ def create_app(
     def chapter_of(chapter: str):
         """The chapter's scene views, its queue items (borders panel) and its run; 404 if not a loaded chapter."""
         scenes, views, ds = state()
-        folder = chapter_dirs(data, scenes).get(chapter)
+        every = all_scenes()
+        folder = chapter_dirs(data, every).get(chapter)
         if folder is None:
             raise HTTPException(404, f"no chapter {chapter}")
         mine = [v for v in views.values() if v.borders.chapter == chapter]
         items = {i.scene: i for i in build_queue(scenes, store, ds) if i.panel == "borders"}
-        return mine, items, load_run(folder, mine[0].borders.source_sha256)
+        sha = next(s.source_sha256 for s in every if s.chapter == chapter)
+        return mine, items, load_run(folder, sha)
 
     def _bible_frames(st, mine, views, rows, marks):
         """Each card's frames (ADR 0092): current picks, candidates and every marked shot, the first 8 flagged.
         Also the strips (entity_strips), which the page's card header still counts."""
         order = [s.scene for s in mine]
-        wanted = {a["scene"] for e in st.entities for a in e["appearances"]} & set(order)
+        # ADR 0150: a dropped scene's frames are not listed, so none of them has to be marked
+        gone = {s.scene for s in all_scenes() if s.dropped}
+        entities = [
+            {**e, **{k: [a for a in e[k] if a["scene"] not in gone]
+                     for k in ("appearances", "candidates") if e.get(k)}}
+            for e in st.entities
+        ]  # fmt: skip
+        marks = {
+            i: {k: v for k, v in m.items() if k.rpartition(":")[0] not in gone}
+            for i, m in marks.items()
+        }
+        wanted = {a["scene"] for e in entities for a in e["appearances"]} & set(order)
         extra = {k.rpartition(":")[0] for m in marks.values() for k in m}
-        cand_scenes = {c["scene"] for e in st.entities for c in e.get("candidates") or []}
+        cand_scenes = {c["scene"] for e in entities for c in e.get("candidates") or []}
         read = {
             s: listen.read_shots(inside(data, data / s))
             for s in (wanted | cand_scenes | extra) & set(order)
         }
-        cands = bible.candidate_frames(st.entities, read)
-        strips = bible.entity_strips(st.entities, order, {s: read[s] for s in wanted},
+        cands = bible.candidate_frames(entities, read)
+        strips = bible.entity_strips(entities, order, {s: read[s] for s in wanted},
                                      {s: views[s].end.value for s in wanted if s in views})  # fmt: skip
         frames = bible.card_frames(
-            st.entities, strips, cands, bible.line_texts(rows), order, marks, read
+            entities, strips, cands, bible.line_texts(rows), order, marks, read
         )
         return {i: bible.flag_shown(f) for i, f in frames.items()}, strips
 
@@ -1219,7 +1449,7 @@ def create_app(
         if folder is None:
             raise HTTPException(404, f"no chapter {chapter}")
         mine = sorted((s for s in scenes if s.chapter == chapter), key=lambda s: s.start)
-        st = bible.bible_state(folder, chapter, store, [s.scene for s in mine])
+        st = bible.bible_state(folder, chapter, store, scene_orders().get(chapter))
         if st is None:
             return HTMLResponse(pages.bible_page(chapter, None, [], {}, None), status_code=404)
         names, roles = listen.read_names_and_roles(folder)
@@ -1259,7 +1489,7 @@ def create_app(
         """Why a chapter has no names.json, from the names page's own view (ADR 0070): most often a speaker who talks
         here is undecided, and the view waits for that decision."""
         try:
-            model = names_model(load_scenes(data))
+            model = names_model(story_scenes(data, store))
         except (SourceError, names.RecordError):
             model = None
         view = model[5].get(chapter) if model else None
@@ -1347,8 +1577,8 @@ def create_app(
         folder = chapter_dirs(data, scenes).get(chapter)
         if folder is None:
             raise HTTPException(404, f"no chapter {chapter}")
-        order = [s.scene for s in scenes if s.chapter == chapter]
-        st = bible.bible_state(folder, chapter, store, scene_orders(scenes).get(chapter))
+        order = scene_orders()[chapter]
+        st = bible.bible_state(folder, chapter, store, order)
         if st is None:
             raise HTTPException(404, "no bible.draft.json: run fleet-pass2 bible")
         action = body.get("action")
@@ -1459,7 +1689,7 @@ def create_app(
                 raise HTTPException(400, f"{pages.count(len(left), 'character')} still to mark")
             # first: a failed write leaves no confirm row. Unanswered seen suggestions do not block (ADR 0097)
             bible.confirm(folder, st, new, bible.current_seen(store, chapter, st.draft_sha, new),
-                          scene_orders(scenes).get(chapter))  # fmt: skip
+                          order)  # fmt: skip
         kind = "confirm" if action == "confirm" else "set"
         c = store.add(
             chapter, bible.TARGET, kind, new, based_on=st.draft_sha, producer=st.draft["model"]
@@ -1696,7 +1926,16 @@ def create_app(
     def api_chapter(chapter: str):
         mine, items, run = chapter_of(chapter)
         scenes, views, _ = state()
-        ext = leftovers.extent(chapter, scenes, views)
+        ext = leftovers.extent(chapter, scenes, views, store)
+        # ADR 0150: a dropped scene's lines go with it, and its time shows as skipped
+        gone = {s.scene for s in all_scenes() if s.dropped}
+        if run.lines is not None:
+            run = dataclasses.replace(run, lines=[x for x in run.lines if x["scene"] not in gone])
+        dropped = [
+            leftovers.Stretch(d.scene, d.chapter, d.start, d.end, "skip", d.correction)
+            for d in drops(store).values()
+            if d.chapter == chapter and d.scene not in views
+        ]
         # the script table's text per line (ADR 0093), as the listening room reads it; None without --table
         rows = listen.table_rows(table, {x["event"] for x in run.lines or []})
         texts = {
@@ -1704,16 +1943,20 @@ def create_app(
             for r in rows or []
             if isinstance(r.get("text"), str)
         }
+        gaps = leftovers.find(chapter, scenes, views, store)
+        offered = missed_in(chapter, scenes, views, gaps)
         return chapter_payload(
             chapter,
             mine,
             items,
             run,
             choices.marks(store, chapter),
-            leftovers=leftovers.find(chapter, scenes, views, store),
+            leftovers=gaps,
+            heard={address: [s.name for s in x] for address, x in offered.items()},
             skipped=[
                 s for s in leftovers.stretches(store) if s.chapter == chapter and s.as_ == "skip"
-            ],
+            ]
+            + dropped,
             extent_end=ext[1] if ext else 0.0,
             texts=texts,
         )
@@ -1745,11 +1988,12 @@ def create_app(
             raise HTTPException(404, f"no line {event}:{order} in {chapter}/lines.json")
         return out
 
-    def room(scene: str) -> listen.Context:
-        scenes, view, _ = view_of(scene)
+    def room(scene: str, dropped_ok: bool = False) -> listen.Context:
+        scenes, view, _ = view_of(scene, dropped_ok)
         folder = chapter_dirs(data, scenes)[view.borders.chapter]
         try:
-            return listen.context(data, scenes, view, folder, table)
+            # dropped scenes too (ADR 0150): a name shown in one is still known after it
+            return listen.context(data, all_scenes(), view, folder, table)
         except PermissionError as e:
             raise HTTPException(403, str(e)) from e
 
@@ -1777,7 +2021,7 @@ def create_app(
 
     @app.get("/api/scene/{scene}/listen")
     def api_listen(scene: str):
-        ctx = room(scene)
+        ctx = room(scene, dropped_ok=True)
         body = listen.payload(ctx, data, store, list(listen.cue_files(cues)))
         return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
@@ -1955,11 +2199,24 @@ def create_app(
     def preview_video(chapter: str, step: str) -> None:
         """Find scenes gives a new chapter its first borders: build the preview the border pages play."""
         if step == "scenes":
-            shas = {s.source_sha256 for s in load_scenes(data, store) if s.chapter == chapter}
+            shas = {s.source_sha256 for s in all_scenes() if s.chapter == chapter}
             jobs = [j for j in proxy_jobs(data, store) if j[1] in shas]
             media.build_proxies_in_background(jobs)
 
-    steps = pipeline.for_app(data, table, store, runner, grown, preview_video) if runner else None
+    def names_stale(chapter: str) -> bool:
+        """names.json is not what the names log says (names.on_disk): Pass 2 would write from the old one."""
+        try:
+            model = names_model(story_scenes(data, store))
+        except (SourceError, names.RecordError):
+            return False  # unknown: the names page says why
+        view = model[5].get(chapter) if model else None
+        return view is not None and not view.on_disk
+
+    steps = None
+    if runner:
+        steps = pipeline.for_app(
+            data, table, store, runner, grown, preview_video, stale_names=names_stale
+        )
     lengths: dict[tuple[str, int, int], float | None] = {}  # (name, bytes, mtime) -> seconds
 
     def video_seconds(path: Path) -> float | None:
@@ -1982,7 +2239,7 @@ def create_app(
     @app.get("/chapter/{chapter}/pipeline", response_class=HTMLResponse)
     def pipeline_page(chapter: str):
         chapter_steps(chapter, new=True)
-        placed = any(s.chapter == chapter for s in load_scenes(data, store))
+        placed = any(s.chapter == chapter for s in all_scenes())
         return pages.pipeline_page(chapter, placed)
 
     @app.get("/api/chapter/{chapter}/shots")

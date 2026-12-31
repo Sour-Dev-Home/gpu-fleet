@@ -40,6 +40,24 @@ CHARS_PER_TOKEN_FLOOR = (
 # 2865 prompt tokens, 4 = 7377, 12 = 19446, a slope of about 1500 per image (the server enlarges small images).
 IMAGE_TOKENS = 1500
 
+# ADR 0151: a line matched this well is real wherever it falls (fleet_review.lines.STRONG); a weaker one outside its
+# scene's borders is left out of the timing. EPS: a time this close to a border is on it (fleet_review.state.EPS).
+STRONG = 0.8
+EPS = 0.0005
+
+
+def timed_lines(ch: "Chapter", s: dict) -> list[dict]:
+    """The lines.json entries pass 2 times scene `s` (a borders.confirmed.json entry) by: every line with a time,
+    less the weak ones that are not wholly inside the borders."""
+
+    def keep(x: dict) -> bool:
+        if x.get("t") is None or x.get("end") is None:
+            return False  # no time to place it at
+        inside = x["t"] >= s["start"] - EPS and x["end"] <= s["end"] + EPS
+        return inside or x.get("score", 1.0) >= STRONG
+
+    return [x for x in ch.lines if x["scene"] == s["scene"] and keep(x)]
+
 
 class ChapterError(Exception):
     """An input the whole chapter needs is missing: no scene runs (spec section 2)."""
@@ -70,6 +88,9 @@ class Chapter:
     leftovers: list[str] = field(default_factory=list)
     # ADR 0075: (chapter, entities) of every earlier chapter's confirmed bible, the nearest chapter last
     earlier: list[tuple[str, list[dict]]] = field(default_factory=list)
+    # ADR 0150 "Don't describe": the scenes borders.confirmed.json lists as dropped, id -> start; no card is written
+    # for them
+    dropped: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -84,6 +105,8 @@ class SceneInput:
     names_sha256: str
     bible_sha256: str
     caps: dict  # the config's length caps the answer is validated against (they decide the checks)
+    # ADR 0151: the input with every line placed, as built before weak lines were left out; None: none was
+    every_line: "SceneInput | None" = None
 
 
 def canonical(obj) -> bytes:
@@ -272,6 +295,34 @@ def introduced(ch: Chapter, b: dict) -> bool:
     return False
 
 
+def _moved(ch: Path) -> dict:
+    """lines.moved.json (ADR 0153), which fleet-review writes: event -> {scene, lines} for each scene it moved to
+    where its speech is heard; {} without one."""
+    raw = _bytes(ch / "lines.moved.json")
+    if raw is None:
+        return {}
+    events = _doc(raw, "lines.moved.json", "events")
+    if not isinstance(events, dict) or not all(
+        isinstance(m, dict) and isinstance(m.get("scene"), str) and isinstance(m.get("lines"), list)
+        for m in events.values()
+    ):
+        raise ChapterError("lines.moved.json: events are {scene, lines}")
+    return events
+
+
+def _moved_lines(lines: list[dict], moved: dict, scenes: list[dict]) -> list[dict]:
+    """lines.json's entries with every moved event's replaced by those of its new place, under the confirmed scene
+    that holds it (a segmenter re-run may have renumbered it). With none, they are left out."""
+    event_of = {s["scene"]: s.get("event") for s in scenes}
+    holder = {s.get("event"): s["scene"] for s in scenes}
+    out = [x for x in lines if x.get("event") not in moved]
+    for event, m in moved.items():
+        name = m["scene"] if event_of.get(m["scene"]) == event else holder.get(event)
+        if name is not None:
+            out += [{**x, "scene": name, "event": event} for x in m["lines"]]
+    return out
+
+
 def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = True) -> Chapter:
     ch = data / chapter
     raw = _bytes(ch / "borders.confirmed.json")
@@ -279,7 +330,9 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
         raise ChapterError(
             "no borders.confirmed.json: confirm the scenes and run fleet-review export"
         )
-    every = sorted(json.loads(raw)["scenes"], key=lambda s: s["start"])
+    doc = json.loads(raw)
+    every = sorted(doc["scenes"], key=lambda s: s["start"])
+    dropped = {d["id"]: d["start"] for d in doc.get("dropped", [])}
     if any(s.get("kind") not in ("evt", "movie", "leftover") for s in every):
         raise ChapterError(
             "borders.confirmed.json has a scene with no kind: run fleet-review export again"
@@ -297,6 +350,7 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
             "bible not confirmed: run fleet-pass2 bible and confirm it in fleet-review"
         )
     lines_sha = hashlib.sha256(lines_raw).hexdigest()
+    moved = _moved(ch)
     boxes = None
     boxes_raw = _bytes(ch / "boxes.json")
     if boxes_raw is not None:
@@ -307,6 +361,7 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
             boxes = {
                 key_of(x["event"], x["order"]): (x["box_open"], x["box_close"])
                 for x in doc["lines"]
+                if x["event"] not in moved  # ADR 0153: found on the footage of the old place
             }
     choices_raw = _bytes(ch / "choices.json")
     events = {s["event"] for s in scenes}
@@ -321,7 +376,7 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
     return Chapter(
         chapter=chapter,
         scenes=scenes,
-        lines=json.loads(lines_raw)["lines"],
+        lines=_moved_lines(json.loads(lines_raw)["lines"], moved, scenes),
         lines_sha256=lines_sha,
         rows=rows,
         names=_names(names_raw),
@@ -335,6 +390,7 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
         choices=_doc(choices_raw, "choices.json", "scenes") if choices_raw is not None else {},
         leftovers=[s["scene"] for s in every if s["kind"] == "leftover"],
         earlier=_earlier(data, chapter),
+        dropped=dropped,
     )
 
 
@@ -427,7 +483,10 @@ def scene_shots(data: Path, scene: str, start: float) -> list[dict] | Skip:
     return out
 
 
-def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> SceneInput | Skip:
+def build_scene(
+    ch: Chapter, data: Path, scene: str, cfg: dict, cps: float, *, every_line: bool = False
+) -> SceneInput | Skip:
+    """`every_line`: place the weak lines outside the borders too (ADR 0151), only to recognise an older key."""
     s = next((x for x in ch.scenes if x["scene"] == scene), None)
     if s is None:
         raise ChapterError(f"no scene {scene} in this chapter's borders.confirmed.json")
@@ -435,13 +494,24 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
     shots = scene_shots(data, scene, start)
     if isinstance(shots, Skip):
         return shots
-    order = [x["scene"] for x in ch.scenes]
+    # story order, dropped scenes in their place: a name shown in one is known in every later scene (ADR 0150)
+    at = [(x["start"], x["scene"]) for x in ch.scenes]
+    order = [name for _, name in sorted(at + [(t, name) for name, t in ch.dropped.items()])]
     rows = sorted((r for r in ch.rows if r["scene"] == event), key=lambda r: r["order"])
     if not rows:
         return Skip(scene, f"the script table has no rows for {event}")
     by_order = {r["order"]: r for r in rows}
-    placed = occurrences([{**x, "label": by_order.get(x["order"], {}).get("label")}
-                          for x in ch.lines if x["scene"] == scene])  # fmt: skip
+    mine = [x for x in ch.lines if x["scene"] == scene]
+    all_timed = all(x.get("t") is not None and x.get("end") is not None for x in mine)
+    used = mine if every_line else timed_lines(ch, s)
+    timed = {(x["event"], x["order"]) for x in used}
+    # counted over every line of the scene: the game plays a left-out line too, so it still takes its occurrence
+    placed = [
+        x
+        for x in occurrences([{**x, "label": by_order.get(x["order"], {}).get("label")}
+                              for x in mine])
+        if (x["event"], x["order"]) in timed
+    ]  # fmt: skip
     placed_by = {key_of(x["event"], x["order"]): x for x in placed}
     unplaced = [{"event": event, "order": r["order"], "label": r.get("label")}
                 for r in rows if key_of(event, r["order"]) not in placed_by]  # fmt: skip
@@ -518,7 +588,7 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
         model_entries.append(m)
 
     def first_entry(b: dict) -> str | None:
-        holding = [e for e in sk["entries"] if b["first"]["shot"] in e["shots"]]
+        holding = [e for e in sk["entries"] if first_of(b)["shot"] in e["shots"]]
         return min(holding, key=lambda e: e["seq"])["id"] if holding else None
 
     def via(b: dict) -> str:
@@ -534,7 +604,17 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
         kinds = {a.get("via", "spoken") for a in b["appearances"] if a["scene"] == scene}
         return "spoken" if "spoken" in kinds else "seen"
 
-    new = {b["id"] for b in here if b["first"]["scene"] == scene and not introduced(ch, b)}
+    def first_of(b: dict) -> dict:
+        """The card's first appearance the player is told about: one in a dropped scene (ADR 0150) is not."""
+        if b["first"]["scene"] not in ch.dropped:
+            return b["first"]
+        kept = [a for a in b["appearances"] if a["scene"] not in ch.dropped]
+        if not kept:
+            return b["first"]
+        a = min(kept, key=lambda a: order.index(a["scene"]) if a["scene"] in order else len(order))
+        return {"scene": a["scene"], "shot": min(a["shots"])}
+
+    new = {b["id"] for b in here if first_of(b)["scene"] == scene and not introduced(ch, b)}
     bible = [{"id": b["id"], "label": b["label"], "full": b["full"], "first_here": b["id"] in new,
               "first_entry": first_entry(b) if b["id"] in new else None, "via": via(b),
               "shots": sorted({n for a in b["appearances"] if a["scene"] == scene for n in a["shots"]})}
@@ -566,8 +646,11 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
         exact=exact_case_forms(ch.names),  # ADR 0086
     )
     caps = {k: v for k, v in cfg.items() if k.endswith(("_brief_cap", "_full_cap"))}
+    older = None
+    if not every_line and all_timed and len(used) < len(mine):
+        older = build_scene(ch, data, scene, cfg, cps, every_line=True)
     return SceneInput(scene, kind, bundle, sk["entries"], checks, flags, sk["firstLineAt"], ch.names_sha256,
-                      ch.bible_sha256, caps)  # fmt: skip
+                      ch.bible_sha256, caps, older)  # fmt: skip
 
 
 def checks_doc(checks: Checks) -> dict:
@@ -585,6 +668,13 @@ def cache_key(inp: SceneInput, digest: str, version: str) -> str:
     return hashlib.sha256(canonical({"bundle": inp.bundle, "skeleton": inp.skeleton, "checks": checks_doc(inp.checks),
                                      "caps": inp.caps, "options": OPTIONS[version],
                                      "model_digest": digest, "prompt_version": version})).hexdigest()  # fmt: skip
+
+
+def current_keys(inp: SceneInput, digest: str, version: str) -> set[str]:
+    """The keys under which a written pass2.json is current: today's, and the one from before weak lines were left
+    out (ADR 0151), so that landing that rule rewrites no scene already written and reviewed."""
+    older = [inp.every_line] if inp.every_line else []
+    return {cache_key(i, digest, version) for i in (inp, *older)}
 
 
 def estimate(version: str, payload: dict, note: str = "", images: int = 0) -> tuple[bool, int, int]:

@@ -97,7 +97,8 @@ def without_game_lines(inp: SceneInput, n: int) -> SceneInput:
         "bible": clean(inp.bundle["bible"]),
         "dialogue": [{**d, "text": ""} for d in inp.bundle["dialogue"]],
     }
-    return dataclasses.replace(inp, bundle=bundle)
+    older = without_game_lines(inp.every_line, n) if inp.every_line else None
+    return dataclasses.replace(inp, bundle=bundle, every_line=older)
 
 
 def _args(version: str) -> list[str]:

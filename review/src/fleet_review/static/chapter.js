@@ -16,6 +16,15 @@ async function chapterView() {
   const CP = ChapterPlan, range = CP.range, clock = CP.clock, enc = encodeURIComponent;
   const $ = id => document.getElementById(id);
   const chapter = enc(sec.dataset.chapter);
+  // Bring back (ADR 0150): the server draws the Not described fold, so this works before the chapter loads
+  for (const b of sec.querySelectorAll("[data-bring]"))
+    b.addEventListener("click", () => {
+      b.disabled = true;
+      post(`/api/scene/${enc(b.dataset.bring)}/drop`, { on: false }).then(r => {
+        keepToast({ said: r.said, unrevert: r.recorded[0] });
+        location.reload();
+      }).catch(e => { b.disabled = false; toast(e.message, true); });
+    });
   let data;
   try { // a failed request or a body that is not JSON says so, rather than leaving the page blank
     const r = await fetch(`/api/chapter/${chapter}`);
@@ -185,7 +194,8 @@ async function chapterView() {
     const st = el("span", "st");
     if (w) st.append(pill(w));
     open.append(mark, el("span", "t", range(it.start, it.end)),
-                el("span", "id", it.kind === "leftover" ? "leftover, in no scene yet" : it.key), st);
+                el("span", "id", it.kind !== "leftover" ? it.key : it.ref.heard
+                  ? `leftover, ${it.ref.heard.join(" and ")} heard here` : "leftover, in no scene yet"), st);
     open.addEventListener("click", () => choose(it, "click"));
     li.append(open);
     if (it.kind === "scene") {

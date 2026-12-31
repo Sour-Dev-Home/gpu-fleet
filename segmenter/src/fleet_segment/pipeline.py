@@ -8,8 +8,10 @@ import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 
+from . import missed
 from .align import GOOD, Match, align
 from .borders import (
     ALIGNED_SHARE,
@@ -127,8 +129,8 @@ def _dump(obj) -> str:
 
 def _hear(
     job: Job, tools: Tools, scenes: list[Scene], sha: str
-) -> tuple[list[Match], float, float]:
-    """Matches, minutes transcribed fresh, minutes read from the cache."""
+) -> tuple[list[Match], float, float, list[str]]:
+    """Matches, minutes transcribed fresh, minutes read from the cache, notes on second tries that failed."""
     if not job.source.is_file():
         raise SegmentError(f"the video {job.source.name} does not exist")
     lines = [line for s in scenes for line in s.lines]
@@ -147,19 +149,22 @@ def _hear(
     segments: list[Segment] = []
     t, stop_after = job.start_at, None
     fresh = cached = 0.0
-    ran: list[bool] = []
+    failed: list[tuple[Segment, str]] = []
+    ran: list[float] = []  # the length of each call: a whole chunk, or a piece of a second try
 
-    def transcriber(source, start, chunk):
-        ran.append(True)
-        return tools.transcriber(source, start, chunk)
+    def transcriber(source, start, length):
+        ran.append(length)
+        return tools.transcriber(source, start, length)
 
     while t < end and (stop_after is None or t < stop_after):
         ran.clear()
-        new = cached_chunk(job.data / "transcript", key, t, transcriber, job.source)
-        if ran:
+        new = cached_chunk(job.data / "transcript", key, t, transcriber, job.source, failed)
+        if CHUNK in ran:
             fresh += CHUNK
         else:
-            cached += CHUNK
+            redone = sum(ran)  # a cached chunk: only its redone stretches went through the model
+            fresh += redone
+            cached += CHUNK - redone
         segments += new
         t += CHUNK
         progress("transcribe", round((t - job.start_at) / CHUNK), chunks, f"{min(t, end):.0f}")
@@ -167,7 +172,12 @@ def _hear(
             heard_lines |= {m.line.order for m in align(target_lines, new) if m.score >= GOOD}
             if len(heard_lines) >= need:
                 stop_after = t + CHUNK
-    return align(lines, segments), fresh / 60, cached / 60
+    notes = [
+        f"{timedelta(seconds=int(s.start))}: {s.end - s.start:.0f} s with almost no words, and the second try failed "
+        f"({why}); scenes there may be missed, and the next run tries again"
+        for s, why in failed
+    ]
+    return align(lines, segments), fresh / 60, cached / 60, notes
 
 
 def _by_event(matches: list[Match]) -> dict[str, list[Match]]:
@@ -208,7 +218,7 @@ def calibrate(job: Job, tools: Tools) -> dict:
         )
     scenes = load_chapter(job.table, job.chapter)
     sha = tools.sha256(job.source) if job.source.is_file() else ""
-    matches, minutes, cached = _hear(job, tools, scenes, sha)
+    matches, minutes, cached, heard_notes = _hear(job, tools, scenes, sha)
     by_event = _by_event(matches)
     # events already confirmed keep their scenes: a blank scene may not claim them
     known: dict[str, str] = {}
@@ -240,7 +250,7 @@ def calibrate(job: Job, tools: Tools) -> dict:
         "residual_ms": {k: round(v * 1000) for k, v in residuals.items()},
         "minutes_transcribed": round(minutes, 1),
         "minutes_cached": round(cached, 1),
-        "notes": notes + fit_notes,
+        "notes": heard_notes + notes + fit_notes,
     }
 
 
@@ -253,10 +263,10 @@ def run(job: Job, tools: Tools, plot: bool = False) -> dict:
         raise SegmentError("the video must be inside the --data folder") from None
     scenes = load_chapter(job.table, job.chapter)
     sha = tools.sha256(job.source) if job.source.is_file() else ""
-    matches, minutes, cached = _hear(job, tools, scenes, sha)
+    matches, minutes, cached, heard_notes = _hear(job, tools, scenes, sha)
     by_event = _by_event(matches)
     known, blank = _known(chapter_dir)
-    notes = map_blank(
+    notes = heard_notes + map_blank(
         blank,
         {ev: ms[0].start for ev, ms in by_event.items()},
         known,
@@ -325,6 +335,13 @@ def run(job: Job, tools: Tools, plot: bool = False) -> dict:
             }
         ),
     )
+    # ADR 0153: every place each event is heard, for fleet-review to offer the ones no scene covers. Last, and a
+    # failure is only a note: the borders above are written already.
+    try:
+        heard = missed.cached(job.data / "transcript", cache_key(sha, job.model))
+        missed.save(chapter_dir, missed.document(job.chapter, sha, scenes, heard, edges, entries))
+    except SegmentError as e:
+        notes.append(f"missed scenes not searched: {e}")
     if plot:
         write_atomic(chapter_dir / "alignment.svg", svg(entries, matches))
     not_found = [

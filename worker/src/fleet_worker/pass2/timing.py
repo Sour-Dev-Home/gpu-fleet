@@ -29,7 +29,7 @@ from ..loop import JobFailed
 from ..packaged import load_prompt
 from ..progress import progress
 from . import claude_writer
-from .bundle import Chapter, _described, drop_script_sentences
+from .bundle import Chapter, _described, drop_script_sentences, timed_lines
 from .rules import (
     Checks,
     cue_has_fragment,
@@ -524,6 +524,15 @@ def inputs_hash(sc: Scene, doc: dict) -> str:
     ).hexdigest()
 
 
+def _every_line(sc: Scene, ch: Chapter, name: str, start: float) -> Scene:
+    """The scene with every one of its lines, as timed before ADR 0151; only to recognise an older inputs hash."""
+    lines = sorted(
+        (x for x in ch.lines if x["scene"] == name and x.get("t") is not None),
+        key=lambda x: (x["t"], x["order"]),
+    )
+    return dataclasses.replace(sc, spans=[(x["t"] - start, x["end"] - start) for x in lines])
+
+
 def _whole(sc: Scene, at: float) -> float:
     """To the nearest millisecond, but never back into the line it was moved past."""
     near = round(at, 3)
@@ -745,7 +754,7 @@ def time_scene(ch: Chapter, data: Path, s: dict, cfg: dict, report: bool, run: C
         print(f"{name} timing: skipped, made by hand", flush=True)
         return
     n = int(cfg["script_run_words"])
-    lines = sorted((x for x in ch.lines if x["scene"] == name), key=lambda x: (x["t"], x["order"]))
+    lines = sorted(timed_lines(ch, s), key=lambda x: (x["t"], x["order"]))
     sc = Scene(ch, data, name, cfg, run, end=s["end"] - start,
                spans=[(x["t"] - start, x["end"] - start) for x in lines],
                lines=[(x["t"] - start, key_of(x["event"], x["order"])) for x in lines],
@@ -757,7 +766,9 @@ def time_scene(ch: Chapter, data: Path, s: dict, cfg: dict, report: bool, run: C
         isinstance(record, dict)
         and record.get("version") == VERSION
         and record.get("complete") is not False  # a call failed: that cue is asked again
-        and record.get("inputs") == inputs_hash(sc, doc)
+        # or as checked before weak lines outside the borders were left out (ADR 0151): landing that re-times nothing
+        and record.get("inputs")
+        in (inputs_hash(sc, doc), inputs_hash(_every_line(sc, ch, name, start), doc))
     ):
         print(f"{name} timing: cached", flush=True)
         return

@@ -9,11 +9,18 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import bible, leftovers, listen, pass2review, pass2rules
-from .export import NOT_CHECKED, _scene_card_for, mod_cards, outdated, seen_blocks
+from . import bible, leftovers, listen, lostlines, pass2review, pass2rules
+from .export import (
+    MOVED_SINCE,
+    NOT_CHECKED,
+    _scene_card_for,
+    mod_cards,
+    outdated,
+    seen_blocks,
+)
 from .runner import PASS1, SCENE, Runner, _rows, check_chapter
 from .security import inside
-from .sources import SourceError, load_scenes
+from .sources import SourceError, load_scenes, made_elsewhere
 from .state import confirmed, scene_views
 from .store import Store
 
@@ -36,6 +43,7 @@ class Fact:
     url: str | None = None
     note: str | None = None
     to_time: tuple[str, ...] = ()  # pass 2: the movie scenes the pipeline may time (ADR 0145)
+    shut: dict | None = None  # pass 2: {"scene", "why"} keeping the step from starting (ADR 0151)
 
     @property
     def complete(self) -> bool:
@@ -287,10 +295,19 @@ def _cast(data: Path, chapter: str, store: Store, order: list[str], movies: list
     return Fact(0, n, url=f"/chapter/{chapter}/bible", note=note)
 
 
+NAMES_STALE = "names.json is out of date: rewrite it on the Names page."
+
+
 def facts(
-    data: Path, chapter: str, store: Store, runner: Runner, redo: Callable[[str], bool]
+    data: Path,
+    chapter: str,
+    store: Store,
+    runner: Runner,
+    redo: Callable[[str], bool],
+    stale_names: Callable[[str], bool] = lambda chapter: False,
 ) -> dict[str, Fact]:
-    """Every step's Fact. `redo(scene)`: the scene's borders grew after pass 1 read it, so its results do not count."""
+    """Every step's Fact. `redo(scene)`: the scene's borders grew after pass 1 read it, so its results do not count.
+    `stale_names(chapter)`: its names.json is not what the names log says; asked only with a scene still to write."""
     out = {"video": Fact(1, 1) if source_of(data, chapter) else Fact(0, 1, url=f"/chapter/{chapter}/pipeline")}  # fmt: skip
     if not out["video"].complete and chapter in chapters(data):
         name = _doc(data / chapter / CHAPTER_FILE).get("source") or _doc(data / chapter / "borders.json").get("source")  # fmt: skip
@@ -343,9 +360,11 @@ def facts(
             return False
         if loaded is None:
             return False
-        if s not in read_by or pass2rules.is_hand(
-            loaded[0]
-        ):  # ADR 0102 flags a stale hand-made one
+        if pass2rules.is_hand(loaded[0]):  # ADR 0102 flags a stale one; a run never rewrites it
+            return True
+        if made_elsewhere(data, store, s):  # ADR 0153
+            return False
+        if s not in read_by:
             return True
         return read_by[s] == pass2_inputs(data, chapter, s)
 
@@ -365,8 +384,16 @@ def facts(
             return False
         return any(c.based_on == sha and c.target.startswith("pass2") for c in store.history(s))
 
-    out["pass2"] = _sum(flags({s: written(s) for s in told}))
-    if late := [s for s in told if untimed(s)]:
+    done = {s: written(s) for s in told}
+    out["pass2"] = _sum(flags(done))
+    # only what is still to be written: a scene already written keeps its text, so nothing here makes one stale
+    to_write = [v for v in mine if not done.get(v.borders.scene, True)]
+    if to_write:
+        shut = lostlines.shut(data / chapter, to_write)
+        if shut is None and stale_names(chapter):
+            shut = {"scene": None, "why": NAMES_STALE}
+        out["pass2"] = replace(out["pass2"], shut=shut)
+    if late := [s for s in told if untimed(s) and not made_elsewhere(data, store, s)]:
         held = [s for s in late if reviewed_as_is(s)]
         to_time = tuple(s for s in late if s not in held)
         note = f"Cue times not checked: {', '.join(late)}."
@@ -391,7 +418,9 @@ def facts(
         for s, c in cards.items()
     }
     why = "; ".join(f"{s}: {reason}" for s, reason in bad.items())
-    notes = [f"No card for the mod: {why}."] if why else []
+    notes = [f"{s}: {MOVED_SINCE}." for s, c in cards.items() if c == MOVED_SINCE]
+    if why:
+        notes.append(f"No card for the mod: {why}.")
     old = [p.parent.name for p in outdated(data, good, chapter)]
     if old:
         notes.append(f"Export removes outdated cards from the mod's folder: {', '.join(old)}.")

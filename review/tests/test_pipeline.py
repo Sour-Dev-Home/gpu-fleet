@@ -57,6 +57,8 @@ def facts_at(step, **over):
     for key, _, _ in pipeline.STEPS:
         before = before and key != step
         out[key] = Fact(1, 1) if before else Fact(0, 1)
+        if key == "pass2" and not before:  # a scene to write, or the writing does not run
+            out[key] = Fact(0, 1, [{"scene": "ch1-s001", "done": 0, "total": 1}])
     return out | over
 
 
@@ -424,7 +426,8 @@ def test_find_scenes_shows_listening_then_placing(tmp_path):
 def test_a_hook_line_is_never_logged_and_its_text_is_never_shown(tmp_path):
     lines = ["plain", hook("pass2", 1, 2, "Some words from the game"), pipeline.HOOK + "{bad"]
     spawn = Spawn(lines={"fleet-pass2": lines}, hold="fleet-pass2")
-    r, _ = make(tmp_path, facts_at("pass2"), spawn)
+    two = [{"scene": f"ch1-s00{i}", "done": 0, "total": 1} for i in (1, 2)]
+    r, _ = make(tmp_path, facts_at("pass2", pass2=Fact(0, 2, two)), spawn)
     r.start("ch1", "pass2")
     assert spawn.reached.wait(5)
     got = row(r, "pass2")
@@ -439,7 +442,8 @@ def test_the_time_left_of_a_step_taken_up_again(tmp_path):
     now = [0.0]
     # files: 1 of 8 was there at the start. The hook counts this command's own items, from 0.
     spawn = Spawn(lines={"fleet-pass2": [hook("pass2", 4, 8, "ch1-s005")]}, hold="fleet-pass2")
-    r, _ = make(tmp_path, facts_at("pass2", pass2=Fact(1, 8)), spawn, clock=lambda: now[0])
+    items = [{"scene": f"ch1-s00{i}", "done": int(i == 1), "total": 1} for i in range(1, 9)]
+    r, _ = make(tmp_path, facts_at("pass2", pass2=Fact(1, 8, items)), spawn, clock=lambda: now[0])
     r.start("ch1", "pass2")
     assert spawn.reached.wait(5)
     now[0] = 40.0
